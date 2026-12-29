@@ -6,6 +6,7 @@
 #include <driver/i2s_std.h>
 #include <esp_idf_version.h>
 
+#include <atomic>
 #include <vector>
 #include <string>
 #include <functional>
@@ -30,6 +31,9 @@ public:
     virtual ~AudioCodec();
     
     virtual void SetOutputVolume(int volume);
+    // Plays no louder than this, without changing or storing the volume the user chose.
+    // shortcut: only the raw I2S codecs (NoAudioCodec) apply it; extend when another board needs it.
+    void LimitOutputVolume(int max_volume) { max_output_volume_ = max_volume; }
     virtual void SetInputGain(float gain);
     virtual void EnableInput(bool enable);
     virtual void EnableOutput(bool enable);
@@ -68,6 +72,7 @@ protected:
     int input_channels_ = 1;
     int output_channels_ = 1;
     int output_volume_ = 70;
+    std::atomic<int> max_output_volume_ = 100;
     float input_gain_ = 0.0;
 
     virtual int Read(int16_t* dest, int samples) = 0;

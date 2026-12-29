@@ -7,6 +7,7 @@
 
 #include <atomic>
 #include <cmath>
+#include <mutex>
 #include <optional>
 #include <string>
 
@@ -15,6 +16,7 @@
 #include "cat_logic/cat_profile.h"
 #include "cat_logic/cat_state.h"
 #include "cat_logic/conversation.h"
+#include "cat_logic/night_light.h"
 #include "cat_logic/presence.h"
 #include "cat_outputs.h"
 #include "cat_pairing.h"
@@ -42,6 +44,10 @@ public:
     };
     // The room now, or nothing without a working sensor.
     std::optional<Climate> climate() const;
+    // As it is now: off once its time is over.
+    NightLight night_light();
+    // Starts the time again. `value` must be valid. Returns false when the flash did not keep it.
+    bool SetNightLight(const NightLight& value);
 
 private:
     CatDisplay* display_;
@@ -70,6 +76,15 @@ private:
     std::string pairing_code_;
     std::atomic<CatState> state_ = CatState::kIdle;
     std::atomic<int> light_percent_ = 100;
+    std::atomic<bool> profile_changed_ = false;
+    CatProfile profile_;
+    bool quiet_ = false;
+    std::mutex night_light_mutex_;
+    NightLight night_light_;
+    int64_t night_light_until_ms_ = 0;
+    // What the cat task shows.
+    bool night_light_shown_ = false;
+    int night_light_brightness_ = 0;
     std::atomic<float> celsius_ = NAN;
     std::atomic<float> humidity_ = NAN;
 
@@ -77,10 +92,14 @@ private:
     void HandleEvent(CatEvent event, int64_t now_ms);
     void ReadDistance(int64_t now_ms);
     void ReadRoom(int64_t now_ms);
+    void UpdateQuiet(int64_t now_ms);
     void ShowClimate();
     void UpdateReminders(int64_t now_ms);
     void ShowNotice(std::string text, int64_t now_ms);
     void Ring(int64_t now_ms);
+    void Wave(int64_t now_ms, int duration_ms);
+    int LightPercent(CatState state) const;
+    void ShowRestingLight(CatState state);
     void ShowState(CatState state, int64_t now_ms);
     void RevealFortune();
     void UpdateBanner();

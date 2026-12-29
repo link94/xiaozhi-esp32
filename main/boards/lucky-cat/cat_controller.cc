@@ -4,6 +4,7 @@
 #include <esp_random.h>
 #include <esp_timer.h>
 
+#include <algorithm>
 #include <string>
 #include <string_view>
 
@@ -12,7 +13,9 @@
 #include "board.h"
 #include "cat_clock.h"
 #include "cat_logic/fortune.h"
+#include "cat_logic/quiet_hours.h"
 #include "cat_http.h"
+#include "cat_storage.h"
 #include "settings.h"
 #include "wifi_manager.h"
 
@@ -40,6 +43,10 @@ constexpr int kNoticeMs = 15000;
 constexpr int kRingWaveMs = 3000;
 constexpr int kRemindersEveryMs = 1000;
 constexpr int kRoomEveryMs = 30000;
+// The most the cat does in quiet hours, in percent.
+constexpr int kQuietVolume = 25;
+constexpr int kQuietScreen = 10;
+constexpr int kQuietLight = 10;
 constexpr int kConsentMs = 20000;
 constexpr int kFortuneEffectMs = 1800;
 constexpr int kFortuneMs = kFortuneEffectMs + 10000;
@@ -67,6 +74,10 @@ Assistant AssistantState() {
         default:
             return Assistant::kIdle;
     }
+}
+
+bool IsResting(CatState state) {
+    return state == CatState::kIdle || state == CatState::kSleeping;
 }
 
 // Stops listening but keeps the connection for a while, so that a follow-up question still has its
@@ -116,11 +127,10 @@ void CatController::Send(CatEvent event) { xQueueSend(events_, &event, 0); }
 void CatController::ApplyProfile(const CatProfile& profile) {
     cat_clock::SetTimezone(profile.timezone);
     light_percent_ = profile.led_brightness;
+    profile_changed_ = true;
     Application::GetInstance().Schedule(
-        [volume = profile.volume, brightness = profile.screen_brightness]() {
-            auto& board = Board::GetInstance();
-            board.GetAudioCodec()->SetOutputVolume(volume);
-            board.GetBacklight()->SetBrightness(brightness);
+        [volume = profile.volume]() {
+            Board::GetInstance().GetAudioCodec()->SetOutputVolume(volume);
         });
 }
 
@@ -128,7 +138,15 @@ void CatController::Run() {
     distance_.Start(sensor_bus_);
     room_.Start(sensor_bus_);
     ReadRoom(NowMs());
-    int shown_light_percent = 100;
+    {
+        Settings settings("cat");
+        std::lock_guard<std::mutex> lock(night_light_mutex_);
+        const NightLight stored{false, static_cast<int>(settings.GetInt("night_bright")),
+                                static_cast<int>(settings.GetInt("night_minutes"))};
+        if (stored.IsValid() && !night_light_.enabled) {
+            night_light_ = stored;
+        }
+    }
     ShowState(state_, NowMs());
 
     while (true) {
@@ -145,11 +163,8 @@ void CatController::Run() {
             ReadRoom(now_ms);
         }
         if (now_ms - reminders_checked_ms_ >= kRemindersEveryMs) {
+            UpdateQuiet(now_ms);  // first: a reminder must not start loud
             UpdateReminders(now_ms);
-        }
-        if (light_percent_ != shown_light_percent) {
-            shown_light_percent = light_percent_;
-            outputs_.SetLightBrightness(shown_light_percent);
         }
         if (std::string code = pairing_.CurrentCode(); code != pairing_code_) {
             pairing_code_ = std::move(code);
@@ -167,6 +182,14 @@ void CatController::Run() {
         if (state != state_) {
             state_ = state;
             ShowState(state, now_ms);
+        }
+        const NightLight night = night_light();
+        night_light_brightness_ = night.brightness;
+        const bool switched = night.enabled != night_light_shown_;
+        night_light_shown_ = night.enabled;
+        outputs_.SetLightBrightness(LightPercent(state));
+        if (switched && IsResting(state)) {
+            ShowRestingLight(state);
         }
         if (state == CatState::kRinging && conversation_.state() == CatState::kListening) {
             StopListening();  // The microphone must not stay on without the listening face.
@@ -271,10 +294,10 @@ void CatController::StartConversation(int64_t now_ms) {
 
 void CatController::ReadDistance(int64_t now_ms) {
     int distance_mm;
-    if (distance_.Read(distance_mm) && presence_.Update(distance_mm, now_ms)) {
+    if (distance_.Read(distance_mm) && presence_.Update(distance_mm, now_ms) && !quiet_) {
         state_machine_.Show(CatState::kGreeting, now_ms, kGreetingMs);
     }
-    if (presence_.present()) {
+    if (presence_.present() && !quiet_) {
         state_machine_.KeepAwake(now_ms);
     }
 }
@@ -328,7 +351,9 @@ void CatController::UpdateReminders(int64_t now_ms) {
     }
     const CatState state = state_;
     const bool free = state == CatState::kIdle || state == CatState::kHappy;
-    if (notice_until_ms_ == 0 && free && (presence_.present() || state == CatState::kHappy)) {
+    // In quiet hours only a touch may bring up a missed reminder.
+    const bool seen = presence_.present() && !quiet_;
+    if (notice_until_ms_ == 0 && free && (seen || state == CatState::kHappy)) {
         if (std::string missed = reminders_.TakeMissed(); !missed.empty()) {
             ShowNotice(std::move(missed), now_ms);
         }
@@ -344,7 +369,79 @@ void CatController::ShowNotice(std::string text, int64_t now_ms) {
 
 void CatController::Ring(int64_t now_ms) {
     PlaySound(cat_reminder());
-    outputs_.Wave(now_ms, kRingWaveMs);
+    Wave(now_ms, kRingWaveMs);
+}
+
+void CatController::Wave(int64_t now_ms, int duration_ms) {
+    outputs_.Wave(now_ms, quiet_ ? 0 : duration_ms);
+}
+
+void CatController::UpdateQuiet(int64_t now_ms) {
+    const bool changed = profile_changed_.exchange(false);
+    if (changed) {
+        profile_ = cat_storage::LoadProfile();
+    }
+    const bool quiet = profile_.quiet_enabled && IsQuietTime(cat_clock::NowText(),
+                                                             profile_.quiet_start,
+                                                             profile_.quiet_end);
+    if (!changed && quiet == quiet_) {
+        return;
+    }
+    if (quiet != quiet_) {
+        ESP_LOGI(TAG, "Quiet hours %s", quiet ? "start" : "end");
+    }
+    quiet_ = quiet;
+    if (quiet) {
+        Wave(now_ms, 0);
+    }
+    Board::GetInstance().GetAudioCodec()->LimitOutputVolume(quiet ? kQuietVolume : 100);
+    Application::GetInstance().Schedule([quiet]() {
+        // Read again: the assistant may have changed it by voice.
+        const int brightness = cat_storage::LoadProfile().screen_brightness;
+        Board::GetInstance().GetBacklight()->SetBrightness(
+            quiet ? std::min(brightness, kQuietScreen) : brightness);
+    });
+}
+
+NightLight CatController::night_light() {
+    std::lock_guard<std::mutex> lock(night_light_mutex_);
+    if (night_light_.enabled && NowMs() >= night_light_until_ms_) {
+        night_light_.enabled = false;
+    }
+    return night_light_;
+}
+
+bool CatController::SetNightLight(const NightLight& value) {
+    {
+        std::lock_guard<std::mutex> lock(night_light_mutex_);
+        night_light_ = value;
+        night_light_until_ms_ = NowMs() + value.off_after_minutes * int64_t{60000};
+    }
+    {
+        Settings settings("cat", true);
+        settings.SetInt("night_bright", value.brightness);
+        settings.SetInt("night_minutes", value.off_after_minutes);
+    }
+    Settings stored("cat");
+    return stored.GetInt("night_bright") == value.brightness &&
+           stored.GetInt("night_minutes") == value.off_after_minutes;
+}
+
+int CatController::LightPercent(CatState state) const {
+    if (night_light_shown_ && IsResting(state)) {
+        return night_light_brightness_;
+    }
+    return quiet_ ? std::min<int>(light_percent_, kQuietLight) : light_percent_.load();
+}
+
+void CatController::ShowRestingLight(CatState state) {
+    if (night_light_shown_) {
+        outputs_.LightSolid({255, 130, 0});  // no blue, which keeps people awake
+    } else if (state == CatState::kSleeping) {
+        outputs_.LightSolid({});
+    } else {
+        outputs_.LightSolid({60, 40, 10});
+    }
 }
 
 // The only place that decides how a state looks, moves and sounds.
@@ -354,13 +451,12 @@ void CatController::ShowState(CatState state, int64_t now_ms) {
     fortune_banner_.clear();
     reveal_fortune_at_ms_ = 0;
 
+    outputs_.SetLightBrightness(LightPercent(state));  // before a new colour could flash
     int wave_ms = 0;
     switch (state) {
         case CatState::kSleeping:
-            outputs_.LightSolid({});
-            break;
         case CatState::kIdle:
-            outputs_.LightSolid({60, 40, 10});
+            ShowRestingLight(state);
             break;
         case CatState::kGreeting:
             wave_ms = kGreetingMs;
@@ -402,7 +498,7 @@ void CatController::ShowState(CatState state, int64_t now_ms) {
             GiveUp();
             break;
     }
-    outputs_.Wave(now_ms, wave_ms);
+    Wave(now_ms, wave_ms);
     UpdateBanner();
     ShowClimate();
 }

@@ -3,6 +3,7 @@
 #include <driver/ledc.h>
 #include <esp_log.h>
 
+#include <algorithm>
 #include <cmath>
 
 #include "config.h"
@@ -96,6 +97,9 @@ void CatOutputs::LightBreathe(StripColor color) { ShowLight(Light::kBreathe, col
 void CatOutputs::LightScroll(StripColor color) { ShowLight(Light::kScroll, color); }
 
 void CatOutputs::SetLightBrightness(int percent) {
+    if (percent == light_percent_) {
+        return;
+    }
     light_percent_ = percent;
     ShowLight(light_, light_color_);
 }
@@ -104,7 +108,9 @@ void CatOutputs::ShowLight(Light light, StripColor color) {
     light_ = light;
     light_color_ = color;
     const auto scale = [this](uint8_t value) {
-        return static_cast<uint8_t>(value * kMaxBrightnessPercent * light_percent_ / 10000);
+        const int dimmed = value * kMaxBrightnessPercent * light_percent_ / 10000;
+        // A dim light must not round to off.
+        return static_cast<uint8_t>(value > 0 && light_percent_ > 0 ? std::max(dimmed, 1) : 0);
     };
     const StripColor dimmed = {scale(color.red), scale(color.green), scale(color.blue)};
     switch (light) {

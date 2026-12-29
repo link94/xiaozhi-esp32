@@ -4,6 +4,7 @@
 
 #include "cat_clock.h"
 #include "cat_logic/weather.h"
+#include "cat_profile_json.h"
 #include "cat_storage.h"
 #include "mcp_server.h"
 #include "weather_client.h"
@@ -94,4 +95,30 @@ void RegisterCatTools(CatController& cat, CatDisplay& display, CatReminders& rem
                        }
                        return true;
                    });
+
+    server.AddTool(
+        "self.night_light.set",
+        "Turns the warm night light on or off. `brightness`: 1-100 percent. `offAfterMinutes`: it "
+        "turns off by itself after 5-480 minutes. Use 0 for either to keep the last value when the "
+        "owner did not say. Returns the new state.",
+        PropertyList({Property("enabled", kPropertyTypeBoolean),
+                      Property("brightness", kPropertyTypeInteger, 0, 0, 100),
+                      Property("offAfterMinutes", kPropertyTypeInteger, 0, 0, 480)}),
+        [&cat](const PropertyList& arguments) -> ToolResult {
+            NightLight light = cat.night_light();
+            light.enabled = arguments["enabled"].value<bool>();
+            if (const int brightness = arguments["brightness"].value<int>(); brightness != 0) {
+                light.brightness = brightness;
+            }
+            if (const int minutes = arguments["offAfterMinutes"].value<int>(); minutes != 0) {
+                light.off_after_minutes = minutes;
+            }
+            if (!light.IsValid()) {
+                return std::unexpected("Đèn ngủ chỉ hẹn tắt được sau 5 đến 480 phút");
+            }
+            if (!cat.SetNightLight(light)) {
+                return std::unexpected("Mèo không lưu được");
+            }
+            return NightLightToJson(cat.night_light());
+        });
 }
