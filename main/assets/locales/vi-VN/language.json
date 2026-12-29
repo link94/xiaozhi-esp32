@@ -3,6 +3,8 @@
         "type": "vi-VN"
     },
     "strings": {
+        "AUDIO_TEST_PLAYBACK": "Đang phát lại bản ghi...",
+        "AUDIO_TEST_RECORDING": "Thử âm thanh - %d s",
         "WARNING": "Cảnh báo",
         "INFO": "Thông tin",
         "ERROR": "Lỗi",

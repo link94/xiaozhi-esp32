@@ -35,8 +35,13 @@ namespace {
 
 constexpr int kTickMs = 50;
 constexpr int kGreetingMs = 3600;
+constexpr int kConsentMs = 20000;
 constexpr int kFortuneEffectMs = 1800;
 constexpr int kFortuneMs = kFortuneEffectMs + 10000;
+
+// FR-016. Keep in step with server/config.example.yaml and the text in the app.
+constexpr char kConsentText[] =
+    "Giọng nói sẽ gửi tới Groq và Microsoft để trả lời. Đồng ý thì chạm hai lần nữa";
 
 int64_t NowMs() { return esp_timer_get_time() / 1000; }
 
@@ -45,20 +50,41 @@ void PlaySound(std::string_view sound) {
         [sound]() { Application::GetInstance().PlaySound(sound); });
 }
 
-// What the voice assistant is doing, as the cat shows it.
-CatState ConversationState() {
+Assistant AssistantState() {
     switch (Application::GetInstance().GetDeviceState()) {
         case kDeviceStateConnecting:
-            return CatState::kThinking;
+            return Assistant::kConnecting;
         case kDeviceStateListening:
-        case kDeviceStateAudioTesting:
-            return CatState::kListening;
+            return Assistant::kListening;
         case kDeviceStateSpeaking:
         case kDeviceStateNotifying:
-            return CatState::kSpeaking;
+            return Assistant::kSpeaking;
         default:
-            return CatState::kIdle;
+            return Assistant::kIdle;
     }
+}
+
+// Stops listening but keeps the connection for a while, so that a follow-up question still has its
+// context. Nothing is sent: a "stop" would make the server transcribe the silence.
+void StopListening() {
+    Application::GetInstance().Schedule([]() {
+        auto& app = Application::GetInstance();
+        if (app.GetDeviceState() == kDeviceStateListening) {
+            app.SetDeviceState(kDeviceStateIdle);
+        }
+    });
+}
+
+// Also cancels an answer that would arrive too late.
+void GiveUp() {
+    Application::GetInstance().Schedule([]() {
+        auto& app = Application::GetInstance();
+        const auto state = app.GetDeviceState();
+        if (state == kDeviceStateListening || state == kDeviceStateSpeaking) {
+            app.AbortSpeaking(kAbortReasonNone);
+            app.SetDeviceState(kDeviceStateIdle);
+        }
+    });
 }
 
 }  // namespace
@@ -102,7 +128,7 @@ void CatController::Run() {
         const bool received = xQueueReceive(events_, &event, pdMS_TO_TICKS(kTickMs)) == pdTRUE;
         const int64_t now_ms = NowMs();
 
-        state_machine_.SetConversation(ConversationState(), now_ms);
+        FollowConversation(now_ms);
         if (received) {
             HandleEvent(event, now_ms);
         }
@@ -113,6 +139,10 @@ void CatController::Run() {
         }
         if (std::string code = pairing_.CurrentCode(); code != pairing_code_) {
             pairing_code_ = std::move(code);
+            UpdateBanner();
+        }
+        if (consent_until_ms_ != 0 && now_ms >= consent_until_ms_) {
+            consent_until_ms_ = 0;
             UpdateBanner();
         }
         if (!pairing_code_.empty()) {
@@ -148,6 +178,8 @@ void CatController::HandleEvent(CatEvent event, int64_t now_ms) {
             state_machine_.KeepAwake(now_ms);
             switch (app.GetDeviceState()) {
                 case kDeviceStateIdle:
+                    StartConversation(now_ms);
+                    break;
                 case kDeviceStateListening:
                 case kDeviceStateSpeaking:
                     app.ToggleChatState();
@@ -166,6 +198,49 @@ void CatController::HandleEvent(CatEvent event, int64_t now_ms) {
             state_machine_.Show(CatState::kHappy, now_ms, CatStateMachine::kHappyMs);
             break;
     }
+}
+
+void CatController::FollowConversation(int64_t now_ms) {
+    auto& app = Application::GetInstance();
+    const auto action = conversation_.Update(AssistantState(), display_->TakeSpeaker(),
+                                             app.IsVoiceDetected(), now_ms);
+    state_machine_.SetConversation(conversation_.state(), now_ms);
+    switch (action) {
+        case ConversationAction::kNone:
+            break;
+        case ConversationAction::kMuteMicrophone:
+            app.Schedule([]() {
+                auto& app = Application::GetInstance();
+                if (app.GetDeviceState() == kDeviceStateListening) {
+                    app.GetAudioService().EnableVoiceProcessing(false);
+                }
+            });
+            break;
+        case ConversationAction::kStopListening:
+            StopListening();
+            break;
+        case ConversationAction::kFail:
+            state_machine_.Fail(now_ms);
+            break;
+    }
+}
+
+void CatController::StartConversation(int64_t now_ms) {
+    if (!WifiManager::GetInstance().IsConnected()) {
+        PlaySound(cat_offline());
+        return;
+    }
+    if (!Settings("cat").GetBool("voice_ok")) {
+        if (consent_until_ms_ == 0) {
+            consent_until_ms_ = now_ms + kConsentMs;
+            UpdateBanner();
+            return;
+        }
+        Settings("cat", true).SetBool("voice_ok", true);
+        consent_until_ms_ = 0;
+        UpdateBanner();
+    }
+    Application::GetInstance().ToggleChatState();
 }
 
 void CatController::ReadDistance(int64_t now_ms) {
@@ -229,6 +304,7 @@ void CatController::ShowState(CatState state, int64_t now_ms) {
         case CatState::kError:
             outputs_.LightSolid({255, 0, 0});
             PlaySound(cat_error());
+            GiveUp();
             break;
     }
     outputs_.Wave(now_ms, wave_ms);
@@ -254,7 +330,9 @@ void CatController::RevealFortune() {
 }
 
 void CatController::UpdateBanner() {
-    if (!pairing_code_.empty()) {
+    if (consent_until_ms_ != 0) {  // First: nobody may accept a question they cannot see.
+        display_->ShowBanner(kConsentText);
+    } else if (!pairing_code_.empty()) {
         display_->ShowBanner("Mã ghép đôi: " + pairing_code_ + "\n" +
                                  WifiManager::GetInstance().GetIpAddress() + ":" +
                                  std::to_string(CatHttp::kPort),

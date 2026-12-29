@@ -43,6 +43,9 @@ public:
     // conversation. Safe to call on every tick.
     void SetConversation(CatState conversation, int64_t now_ms);
 
+    // Ends the current conversation with the error face.
+    void Fail(int64_t now_ms);
+
     void StartRinging() { ringing_ = true; }
 
     TapResult OnTap(int64_t now_ms);

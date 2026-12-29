@@ -55,6 +55,14 @@ void CatStateMachine::SetConversation(CatState conversation, int64_t now_ms) {
     }
 }
 
+void CatStateMachine::Fail(int64_t now_ms) {
+    // Stays timed out until the voice assistant reports a different state.
+    conversation_timed_out_ = true;
+    reaction_ = CatState::kError;
+    reaction_until_ms_ = now_ms + kErrorMs;
+    KeepAwake(now_ms);
+}
+
 TapResult CatStateMachine::OnTap(int64_t now_ms) {
     const CatState current = Update(now_ms);
     KeepAwake(now_ms);
@@ -71,11 +79,7 @@ TapResult CatStateMachine::OnTap(int64_t now_ms) {
 CatState CatStateMachine::Update(int64_t now_ms) {
     if (conversation_ == CatState::kThinking && !conversation_timed_out_ &&
         now_ms - conversation_since_ms_ >= kThinkingTimeoutMs) {
-        // Stays timed out until the voice assistant reports a different state.
-        conversation_timed_out_ = true;
-        reaction_ = CatState::kError;
-        reaction_until_ms_ = now_ms + kErrorMs;
-        KeepAwake(now_ms);
+        Fail(now_ms);
     }
     if (reaction_ != CatState::kIdle && now_ms >= reaction_until_ms_) {
         reaction_ = CatState::kIdle;

@@ -2,6 +2,8 @@
 
 #include <cstring>
 
+#include "assets/lang_config.h"
+
 LV_FONT_DECLARE(font_cat_20);
 
 namespace {
@@ -199,7 +201,21 @@ void CatDisplay::Animate() {
     }
 }
 
+// The assistant calls this right before it turns the microphone on, so the listening face is
+// always there first.
+void CatDisplay::SetStatus(const char* status) {
+    SpiLcdDisplay::SetStatus(status);
+    if (std::strcmp(status, Lang::Strings::LISTENING) == 0) {
+        ShowFace(CatState::kListening);
+    }
+}
+
 void CatDisplay::SetChatMessage(const char* role, const char* content) {
+    if (std::strcmp(role, "user") == 0) {
+        speaker_ = Speaker::kUser;
+    } else if (std::strcmp(role, "assistant") == 0) {
+        speaker_ = Speaker::kAssistant;
+    }
     DisplayLockGuard lock(this);
     caption_text_ = content != nullptr ? content : "";
     if (caption_ != nullptr) {

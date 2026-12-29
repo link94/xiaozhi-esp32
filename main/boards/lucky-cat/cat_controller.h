@@ -11,6 +11,7 @@
 #include "cat_display.h"
 #include "cat_logic/cat_profile.h"
 #include "cat_logic/cat_state.h"
+#include "cat_logic/conversation.h"
 #include "cat_logic/presence.h"
 #include "cat_outputs.h"
 #include "cat_pairing.h"
@@ -40,6 +41,10 @@ private:
     Vl53l0xSensor distance_;
     Presence presence_;
     CatStateMachine state_machine_;
+    Conversation conversation_;
+    // Until when a second double tap accepts sending the voice to outside services; 0 when not
+    // asking.
+    int64_t consent_until_ms_ = 0;
     // When to show the fortune after the opening effect; 0 when none is waiting.
     int64_t reveal_fortune_at_ms_ = 0;
     std::string fortune_banner_;
@@ -53,6 +58,8 @@ private:
     void ShowState(CatState state, int64_t now_ms);
     void RevealFortune();
     void UpdateBanner();
+    void FollowConversation(int64_t now_ms);
+    void StartConversation(int64_t now_ms);
 };
 
 #endif  // CAT_CONTROLLER_H

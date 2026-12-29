@@ -1,9 +1,11 @@
 #ifndef CAT_DISPLAY_H
 #define CAT_DISPLAY_H
 
+#include <atomic>
 #include <string>
 
 #include "cat_logic/cat_state.h"
+#include "cat_logic/conversation.h"
 #include "display/lcd_display.h"
 
 // Draws the cat's face over the standard UI. The assistant calls SetEmotion() on its own; those
@@ -13,6 +15,7 @@ public:
     using SpiLcdDisplay::SpiLcdDisplay;
 
     void SetupUI() override;
+    void SetStatus(const char* status) override;
     bool SetEmotion(const char* emotion) override { return true; }
     void SetChatMessage(const char* role, const char* content) override;
     void RemoveChatMessage(const char* role, const char* content) override;
@@ -25,6 +28,8 @@ public:
     void HideBanner();
     // The text on the display as phones may see it.
     std::string PublicCaption();
+    // Who spoke last since the previous call.
+    Speaker TakeSpeaker() { return speaker_.exchange(Speaker::kNone); }
 
 private:
     lv_obj_t* face_ = nullptr;
@@ -37,6 +42,7 @@ private:
     lv_obj_t* banner_ = nullptr;
     // Copies, because a label replaces the end of a text that is too long with dots.
     std::string caption_text_;
+    std::atomic<Speaker> speaker_ = Speaker::kNone;
     std::string banner_text_;
     bool banner_visible_ = false;
     bool banner_private_ = false;

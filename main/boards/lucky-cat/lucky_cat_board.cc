@@ -18,6 +18,7 @@
 #include "codecs/no_audio_codec.h"
 #include "config.h"
 #include "led/led.h"
+#include "mcp_server.h"
 #include "wifi_board.h"
 #include "wifi_manager.h"
 
@@ -95,6 +96,20 @@ private:
         touch_button_.OnLongPress([this]() { cat_->Send(CatEvent::kHold); });
     }
 
+    void InitializeTools() {
+        McpServer::GetInstance().AddTool(
+            "self.cat.get_names",
+            "Returns the cat's own name and how the cat must address its owner. Call it once before "
+            "the first answer of a conversation.",
+            PropertyList(), [](const PropertyList&) -> ReturnValue {
+                const CatProfile profile = cat_storage::LoadProfile();
+                cJSON* names = cJSON_CreateObject();
+                cJSON_AddStringToObject(names, "cat", profile.cat_name.c_str());
+                cJSON_AddStringToObject(names, "owner", profile.owner_title.c_str());
+                return names;
+            });
+    }
+
     void OnWifiEvent(NetworkEvent event) {
         switch (event) {
             case NetworkEvent::Connected:
@@ -124,6 +139,7 @@ public:
         cat_ = std::make_unique<CatController>(display_, pairing_, sensor_bus_);
         http_ = std::make_unique<CatHttp>(*cat_, *display_, pairing_);
         InitializeButtons();
+        InitializeTools();
         GetBacklight()->RestoreBrightness();
     }
 
