@@ -23,7 +23,7 @@
 #include "cat_reminders.h"
 #include "vl53l0x_sensor.h"
 
-enum class CatEvent { kTap, kDoubleTap, kHold, kGoodNews };
+enum class CatEvent { kTap, kDoubleTap, kHold, kGoodNews, kMoney };
 
 // Runs the cat's personality in its own task. It does not depend on the network, so the cat greets
 // people even while the assistant waits for Wi-Fi or for its server.
@@ -36,6 +36,8 @@ public:
     void Start();
     // Safe to call from any task.
     void Send(CatEvent event);
+    // Money has arrived; 0 when the owner does not share how much. Safe to call from any task.
+    void Celebrate(int64_t amount);
     void ApplyProfile(const CatProfile& profile);
     CatState state() const { return state_; }
     struct Climate {
@@ -67,6 +69,7 @@ private:
     // When to show the fortune after the opening effect; 0 when none is waiting.
     int64_t reveal_fortune_at_ms_ = 0;
     std::string fortune_banner_;
+    std::atomic<int64_t> money_ = 0;
     // A message about a reminder that outlives the current state.
     std::string notice_;
     int64_t notice_until_ms_ = 0;

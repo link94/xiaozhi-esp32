@@ -9,6 +9,7 @@
 #include <memory>
 
 #include "cat_clock.h"
+#include "cat_logic/money.h"
 #include "cat_profile_json.h"
 #include "cat_storage.h"
 
@@ -109,6 +110,7 @@ void CatHttp::Start() {
     Register<&CatHttp::GetReminders>("/reminders", HTTP_GET);
     Register<&CatHttp::PostReminder>("/reminders", HTTP_POST);
     Register<&CatHttp::DeleteReminder>("/reminders/*", HTTP_DELETE);
+    Register<&CatHttp::PostMoneyEvent>("/money-event", HTTP_POST);
     Register<&CatHttp::PutNightLight>("/night-light", HTTP_PUT);
     Register<&CatHttp::PostFactoryReset>("/factory-reset", HTTP_POST);
 
@@ -251,6 +253,27 @@ esp_err_t CatHttp::DeleteReminder(httpd_req_t* req) {
     }
     httpd_resp_set_status(req, "204 No Content");
     return httpd_resp_send(req, nullptr, 0);
+}
+
+// The amount must never reach the log.
+esp_err_t CatHttp::PostMoneyEvent(httpd_req_t* req) {
+    std::string body;
+    if (!ReadBody(req, body)) {
+        return ESP_FAIL;
+    }
+    JsonPtr root(cJSON_Parse(body.c_str()), cJSON_Delete);
+    if (!cJSON_IsObject(root.get())) {
+        return SendBadRequest(req);
+    }
+    int64_t amount = 0;
+    if (const cJSON* item = cJSON_GetObjectItemCaseSensitive(root.get(), "amount")) {
+        if (!cJSON_IsNumber(item) || !(item->valuedouble >= 1 && item->valuedouble <= kMaxMoney)) {
+            return SendBadRequest(req);
+        }
+        amount = static_cast<int64_t>(item->valuedouble);
+    }
+    cat_.Celebrate(amount);
+    return SendJson(req, "{}", "202 Accepted");
 }
 
 esp_err_t CatHttp::PutNightLight(httpd_req_t* req) {
