@@ -18,6 +18,12 @@
 #include "cat_storage.h"
 #include "cat_tools.h"
 #include "codecs/no_audio_codec.h"
+#if CONFIG_LUCKY_CAT_WOKWI
+#include <esp_lcd_ili9341.h>
+#include <ssid_manager.h>
+
+#include "codecs/dummy_audio_codec.h"
+#endif
 #include "config.h"
 #include "led/led.h"
 #include "wifi_board.h"
@@ -70,9 +76,14 @@ private:
         esp_lcd_panel_handle_t panel = nullptr;
         esp_lcd_panel_dev_config_t panel_config = {};
         panel_config.reset_gpio_num = DISPLAY_RST_PIN;
-        panel_config.rgb_ele_order = LCD_RGB_ELEMENT_ORDER_RGB;
         panel_config.bits_per_pixel = 16;
+#if CONFIG_LUCKY_CAT_WOKWI
+        panel_config.rgb_ele_order = LCD_RGB_ELEMENT_ORDER_BGR;
+        ESP_ERROR_CHECK(esp_lcd_new_panel_ili9341(panel_io, &panel_config, &panel));
+#else
+        panel_config.rgb_ele_order = LCD_RGB_ELEMENT_ORDER_RGB;
         ESP_ERROR_CHECK(esp_lcd_new_panel_st7789(panel_io, &panel_config, &panel));
+#endif
         esp_lcd_panel_reset(panel);
         esp_lcd_panel_init(panel);
         esp_lcd_panel_invert_color(panel, DISPLAY_INVERT_COLOR);
@@ -136,6 +147,11 @@ public:
         cat_->ApplyProfile(cat_storage::LoadProfile());
         reminders_.Load();  // after the timezone
         cat_->Start();
+#if CONFIG_LUCKY_CAT_WOKWI
+        if (SsidManager::GetInstance().GetSsidList().empty()) {
+            SsidManager::GetInstance().AddSsid("Wokwi-GUEST", "");
+        }
+#endif
         WifiBoard::StartNetwork();
         cat_clock::StartSync();
     }
@@ -155,10 +171,15 @@ public:
     }
 
     AudioCodec* GetAudioCodec() override {
+#if CONFIG_LUCKY_CAT_WOKWI
+        // Wokwi has no I2S on the ESP32-S3, a real write would block forever.
+        static DummyAudioCodec audio_codec(AUDIO_INPUT_SAMPLE_RATE, AUDIO_OUTPUT_SAMPLE_RATE);
+#else
         static NoAudioCodecSimplex audio_codec(
             AUDIO_INPUT_SAMPLE_RATE, AUDIO_OUTPUT_SAMPLE_RATE, AUDIO_I2S_SPK_GPIO_BCLK,
             AUDIO_I2S_SPK_GPIO_LRCK, AUDIO_I2S_SPK_GPIO_DOUT, AUDIO_I2S_MIC_GPIO_SCK,
             AUDIO_I2S_MIC_GPIO_WS, AUDIO_I2S_MIC_GPIO_DIN);
+#endif
         return &audio_codec;
     }
 

@@ -9,6 +9,15 @@
                 "CONFIG_LWIP_SNTP_MAX_SERVERS=3",
                 "CONFIG_OTA_URL=\"http://lucky-cat-server.local:8003/xiaozhi/ota/\""
             ]
+        },
+        {
+            "name": "lucky-cat-wokwi",
+            "sdkconfig_append": [
+                "CONFIG_WAKE_WORD_DISABLED=y",
+                "CONFIG_LWIP_SNTP_MAX_SERVERS=3",
+                "CONFIG_LUCKY_CAT_WOKWI=y",
+                "CONFIG_OTA_URL=\"http://lucky-cat-server.local:8003/xiaozhi/ota/\""
+            ]
         }
     ]
 }

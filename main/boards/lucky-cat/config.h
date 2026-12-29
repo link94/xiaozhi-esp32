@@ -3,6 +3,7 @@
 
 #include <driver/gpio.h>
 #include <driver/i2c_types.h>
+#include <sdkconfig.h>
 
 // The microphone, speaker and display pins match bread-compact-wifi-lcd, so its prebuilt firmware
 // can be used to check the wiring.
@@ -21,7 +22,11 @@
 
 #define BOOT_BUTTON_GPIO        GPIO_NUM_0
 // TTP223, high while touched
+#if CONFIG_LUCKY_CAT_WOKWI  // a wire on pin 1 always reads high in Wokwi
+#define TOUCH_BUTTON_GPIO       GPIO_NUM_2
+#else
 #define TOUCH_BUTTON_GPIO       GPIO_NUM_1
+#endif
 
 // VL53L0X and BME280
 #define SENSOR_I2C_PORT         I2C_NUM_0
@@ -44,10 +49,16 @@
 #define DISPLAY_WIDTH   320
 #define DISPLAY_HEIGHT  240
 #define DISPLAY_SWAP_XY true
+#if CONFIG_LUCKY_CAT_WOKWI  // ILI9341, the nearest display Wokwi has
+#define DISPLAY_MIRROR_X false
+#define DISPLAY_MIRROR_Y false
+#define DISPLAY_INVERT_COLOR false
+#else
 // Flip both when the picture is upside down in the enclosure
 #define DISPLAY_MIRROR_X true
 #define DISPLAY_MIRROR_Y false
 #define DISPLAY_INVERT_COLOR true
+#endif
 #define DISPLAY_OFFSET_X  0
 #define DISPLAY_OFFSET_Y  0
 #define DISPLAY_BACKLIGHT_OUTPUT_INVERT false
