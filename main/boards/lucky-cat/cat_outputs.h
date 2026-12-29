@@ -19,14 +19,21 @@ public:
     void LightSolid(StripColor color);
     void LightBreathe(StripColor color);
     void LightScroll(StripColor color);
+    // 0-100 % of the power budget. Also changes the current light.
+    void SetLightBrightness(int percent);
 
 private:
     CircularStrip strip_;
+    enum class Light { kSolid, kBreathe, kScroll };
+    Light light_ = Light::kSolid;
+    StripColor light_color_ = {};
+    int light_percent_ = 100;
     bool servo_ready_ = false;
     bool waving_ = false;
     int64_t wave_start_ms_ = 0;
     int64_t wave_end_ms_ = 0;
 
+    void ShowLight(Light light, StripColor color);
     void ServoPulse(int microseconds);
 };
 

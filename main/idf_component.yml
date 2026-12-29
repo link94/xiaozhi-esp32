@@ -139,6 +139,10 @@ dependencies:
     version: ==1.0.0
     rules:
     - if: target in [esp32s3]
+  espressif/mdns:
+    version: ==1.16.1
+    rules:
+    - if: target in [esp32s3]
   espfriends/servo_dog_ctrl:
     version: ^0.2.0
     rules:

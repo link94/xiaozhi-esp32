@@ -25,13 +25,6 @@ constexpr int kPawRestUs = 1200;
 constexpr int kPawTopUs = 1800;
 constexpr int kWavePeriodMs = 900;
 
-StripColor Dim(StripColor color) {
-    const auto scale = [](uint8_t value) {
-        return static_cast<uint8_t>(value * kMaxBrightnessPercent / 100);
-    };
-    return {scale(color.red), scale(color.green), scale(color.blue)};
-}
-
 }  // namespace
 
 CatOutputs::CatOutputs() : strip_(LED_STRIP_GPIO, LED_STRIP_COUNT) {
@@ -96,8 +89,33 @@ void CatOutputs::Update(int64_t now_ms) {
     ServoPulse(kPawRestUs + static_cast<int>(height * (kPawTopUs - kPawRestUs)));
 }
 
-void CatOutputs::LightSolid(StripColor color) { strip_.SetAllColor(Dim(color)); }
+void CatOutputs::LightSolid(StripColor color) { ShowLight(Light::kSolid, color); }
 
-void CatOutputs::LightBreathe(StripColor color) { strip_.Breathe({}, Dim(color), 40); }
+void CatOutputs::LightBreathe(StripColor color) { ShowLight(Light::kBreathe, color); }
 
-void CatOutputs::LightScroll(StripColor color) { strip_.Scroll({}, Dim(color), 4, 80); }
+void CatOutputs::LightScroll(StripColor color) { ShowLight(Light::kScroll, color); }
+
+void CatOutputs::SetLightBrightness(int percent) {
+    light_percent_ = percent;
+    ShowLight(light_, light_color_);
+}
+
+void CatOutputs::ShowLight(Light light, StripColor color) {
+    light_ = light;
+    light_color_ = color;
+    const auto scale = [this](uint8_t value) {
+        return static_cast<uint8_t>(value * kMaxBrightnessPercent * light_percent_ / 10000);
+    };
+    const StripColor dimmed = {scale(color.red), scale(color.green), scale(color.blue)};
+    switch (light) {
+        case Light::kSolid:
+            strip_.SetAllColor(dimmed);
+            break;
+        case Light::kBreathe:
+            strip_.Breathe({}, dimmed, 40);
+            break;
+        case Light::kScroll:
+            strip_.Scroll({}, dimmed, 4, 80);
+            break;
+    }
+}

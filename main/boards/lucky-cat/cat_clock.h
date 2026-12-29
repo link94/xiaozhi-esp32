@@ -7,7 +7,7 @@
 // cat needs the date even when that server is down.
 namespace cat_clock {
 
-void SetTimezone();
+void SetTimezone(const std::string& timezone);
 
 // Keeps trying in the background until there is a connection. Call after the network has started.
 void StartSync();

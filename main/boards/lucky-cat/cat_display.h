@@ -20,8 +20,11 @@ public:
 
     void ShowFace(CatState state);
     // Covers the caption without losing it: it may hold the Wi-Fi instructions.
-    void ShowBanner(const std::string& text);
+    // `is_private` keeps the text out of PublicCaption().
+    void ShowBanner(const std::string& text, bool is_private = false);
     void HideBanner();
+    // The text on the display as phones may see it.
+    std::string PublicCaption();
 
 private:
     lv_obj_t* face_ = nullptr;
@@ -32,6 +35,11 @@ private:
     lv_obj_t* mouth_open_ = nullptr;
     lv_obj_t* caption_ = nullptr;
     lv_obj_t* banner_ = nullptr;
+    // Copies, because a label replaces the end of a text that is too long with dots.
+    std::string caption_text_;
+    std::string banner_text_;
+    bool banner_visible_ = false;
+    bool banner_private_ = false;
     CatState state_ = CatState::kIdle;
     int tick_ = 0;
 

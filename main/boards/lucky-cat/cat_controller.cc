@@ -8,9 +8,13 @@
 #include <string_view>
 
 #include "application.h"
+#include "backlight.h"
+#include "board.h"
 #include "cat_clock.h"
 #include "cat_logic/fortune.h"
+#include "cat_http.h"
 #include "settings.h"
+#include "wifi_manager.h"
 
 #define TAG "CatController"
 
@@ -59,10 +63,12 @@ CatState ConversationState() {
 
 }  // namespace
 
-CatController::CatController(CatDisplay* display, i2c_master_bus_handle_t sensor_bus)
+CatController::CatController(CatDisplay* display, CatPairing& pairing,
+                             i2c_master_bus_handle_t sensor_bus)
     : display_(display),
+      pairing_(pairing),
       sensor_bus_(sensor_bus),
-      touches_(xQueueCreate(4, sizeof(CatTouch))),
+      events_(xQueueCreate(4, sizeof(CatEvent))),
       state_machine_(NowMs()) {}
 
 void CatController::Start() {
@@ -73,27 +79,49 @@ void CatController::Start() {
         "cat", 6144, this, 3, nullptr);
 }
 
-void CatController::OnTouch(CatTouch touch) { xQueueSend(touches_, &touch, 0); }
+void CatController::Send(CatEvent event) { xQueueSend(events_, &event, 0); }
+
+void CatController::ApplyProfile(const CatProfile& profile) {
+    cat_clock::SetTimezone(profile.timezone);
+    light_percent_ = profile.led_brightness;
+    Application::GetInstance().Schedule(
+        [volume = profile.volume, brightness = profile.screen_brightness]() {
+            auto& board = Board::GetInstance();
+            board.GetAudioCodec()->SetOutputVolume(volume);
+            board.GetBacklight()->SetBrightness(brightness);
+        });
+}
 
 void CatController::Run() {
     distance_.Start(sensor_bus_);
-    CatState shown = CatState::kIdle;
-    ShowState(shown, NowMs());
+    int shown_light_percent = 100;
+    ShowState(state_, NowMs());
 
     while (true) {
-        CatTouch touch;
-        const bool touched = xQueueReceive(touches_, &touch, pdMS_TO_TICKS(kTickMs)) == pdTRUE;
+        CatEvent event;
+        const bool received = xQueueReceive(events_, &event, pdMS_TO_TICKS(kTickMs)) == pdTRUE;
         const int64_t now_ms = NowMs();
 
         state_machine_.SetConversation(ConversationState(), now_ms);
-        if (touched) {
-            HandleTouch(touch, now_ms);
+        if (received) {
+            HandleEvent(event, now_ms);
         }
         ReadDistance(now_ms);
+        if (light_percent_ != shown_light_percent) {
+            shown_light_percent = light_percent_;
+            outputs_.SetLightBrightness(shown_light_percent);
+        }
+        if (std::string code = pairing_.CurrentCode(); code != pairing_code_) {
+            pairing_code_ = std::move(code);
+            UpdateBanner();
+        }
+        if (!pairing_code_.empty()) {
+            state_machine_.KeepAwake(now_ms);
+        }
 
         const CatState state = state_machine_.Update(now_ms);
-        if (state != shown) {
-            shown = state;
+        if (state != state_) {
+            state_ = state;
             ShowState(state, now_ms);
         }
         if (reveal_fortune_at_ms_ != 0 && now_ms >= reveal_fortune_at_ms_) {
@@ -104,10 +132,10 @@ void CatController::Run() {
     }
 }
 
-void CatController::HandleTouch(CatTouch touch, int64_t now_ms) {
+void CatController::HandleEvent(CatEvent event, int64_t now_ms) {
     auto& app = Application::GetInstance();
-    switch (touch) {
-        case CatTouch::kTap:
+    switch (event) {
+        case CatEvent::kTap:
             if (state_machine_.OnTap(now_ms) == TapResult::kStopSpeaking) {
                 app.Schedule([]() {
                     if (Application::GetInstance().GetDeviceState() == kDeviceStateSpeaking) {
@@ -116,7 +144,7 @@ void CatController::HandleTouch(CatTouch touch, int64_t now_ms) {
                 });
             }
             break;
-        case CatTouch::kDoubleTap:
+        case CatEvent::kDoubleTap:
             state_machine_.KeepAwake(now_ms);
             switch (app.GetDeviceState()) {
                 case kDeviceStateIdle:
@@ -131,8 +159,11 @@ void CatController::HandleTouch(CatTouch touch, int64_t now_ms) {
                     break;
             }
             break;
-        case CatTouch::kHold:
+        case CatEvent::kHold:
             state_machine_.Show(CatState::kFortune, now_ms, kFortuneMs);
+            break;
+        case CatEvent::kGoodNews:
+            state_machine_.Show(CatState::kHappy, now_ms, CatStateMachine::kHappyMs);
             break;
     }
 }
@@ -151,7 +182,7 @@ void CatController::ReadDistance(int64_t now_ms) {
 void CatController::ShowState(CatState state, int64_t now_ms) {
     ESP_LOGI(TAG, "State %d", static_cast<int>(state));
     display_->ShowFace(state);
-    display_->HideBanner();
+    fortune_banner_.clear();
     reveal_fortune_at_ms_ = 0;
 
     int wave_ms = 0;
@@ -174,7 +205,7 @@ void CatController::ShowState(CatState state, int64_t now_ms) {
         case CatState::kFortune:
             wave_ms = kFortuneEffectMs;
             outputs_.LightScroll({255, 80, 150});
-            display_->ShowBanner("Mèo xin quẻ cho bạn nhé...");
+            fortune_banner_ = "Mèo xin quẻ cho bạn nhé...";
             reveal_fortune_at_ms_ = now_ms + kFortuneEffectMs;
             PlaySound(cat_fortune());
             break;
@@ -201,6 +232,7 @@ void CatController::ShowState(CatState state, int64_t now_ms) {
             break;
     }
     outputs_.Wave(now_ms, wave_ms);
+    UpdateBanner();
 }
 
 void CatController::RevealFortune() {
@@ -214,8 +246,22 @@ void CatController::RevealFortune() {
     }
 
     const Fortune& fortune = *FindFortune(daily.id);
-    display_->ShowBanner(FortuneCaption(fortune));
+    fortune_banner_ = FortuneCaption(fortune);
+    UpdateBanner();
     const uint32_t rgb = fortune.color.rgb;
     outputs_.LightSolid({static_cast<uint8_t>(rgb >> 16), static_cast<uint8_t>(rgb >> 8),
                          static_cast<uint8_t>(rgb)});
+}
+
+void CatController::UpdateBanner() {
+    if (!pairing_code_.empty()) {
+        display_->ShowBanner("Mã ghép đôi: " + pairing_code_ + "\n" +
+                                 WifiManager::GetInstance().GetIpAddress() + ":" +
+                                 std::to_string(CatHttp::kPort),
+                             /*is_private=*/true);
+    } else if (!fortune_banner_.empty()) {
+        display_->ShowBanner(fortune_banner_);
+    } else {
+        display_->HideBanner();
+    }
 }

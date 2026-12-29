@@ -1,5 +1,33 @@
 #include "cat_state.h"
 
+const char* CatStateName(CatState state) {
+    switch (state) {
+        case CatState::kSleeping:
+            return "sleeping";
+        case CatState::kIdle:
+            return "idle";
+        case CatState::kGreeting:
+            return "greeting";
+        case CatState::kHappy:
+            return "happy";
+        case CatState::kFortune:
+            return "fortune";
+        case CatState::kListening:
+            return "listening";
+        case CatState::kThinking:
+            return "thinking";
+        case CatState::kSpeaking:
+            return "speaking";
+        case CatState::kRinging:
+            return "ringing";
+        case CatState::kCelebrating:
+            return "celebrating";
+        case CatState::kError:
+            return "error";
+    }
+    return "idle";
+}
+
 bool CatStateMachine::Show(CatState reaction, int64_t now_ms, int64_t duration_ms) {
     const CatState current = Update(now_ms);
     if (current == CatState::kRinging || InConversation()) {

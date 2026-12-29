@@ -13,8 +13,8 @@ namespace cat_clock {
 // The clock starts in 1970 after a power cut, so any later year means it has been set.
 static constexpr int kFirstPlausibleYear = 2026;
 
-void SetTimezone() {
-    setenv("TZ", "ICT-7", 1);
+void SetTimezone(const std::string& timezone) {
+    setenv("TZ", timezone.c_str(), 1);
     tzset();
 }
 

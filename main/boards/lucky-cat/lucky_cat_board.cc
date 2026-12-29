@@ -12,10 +12,14 @@
 #include "cat_clock.h"
 #include "cat_controller.h"
 #include "cat_display.h"
+#include "cat_http.h"
+#include "cat_pairing.h"
+#include "cat_storage.h"
 #include "codecs/no_audio_codec.h"
 #include "config.h"
 #include "led/led.h"
 #include "wifi_board.h"
+#include "wifi_manager.h"
 
 class LuckyCatBoard : public WifiBoard {
 private:
@@ -23,7 +27,10 @@ private:
     Button touch_button_;
     i2c_master_bus_handle_t sensor_bus_ = nullptr;
     CatDisplay* display_ = nullptr;
+    CatPairing pairing_;
     std::unique_ptr<CatController> cat_;
+    std::unique_ptr<CatHttp> http_;
+    bool joining_new_wifi_ = false;
 
     void InitializeSensorBus() {
         i2c_master_bus_config_t config = {};
@@ -78,30 +85,62 @@ private:
         boot_button_.OnClick([this]() {
             if (Application::GetInstance().GetDeviceState() == kDeviceStateStarting) {
                 EnterWifiConfigMode();
+            } else if (WifiManager::GetInstance().IsConnected()) {
+                pairing_.ShowNewCode();
             }
         });
-        touch_button_.OnClick([this]() { cat_->OnTouch(CatTouch::kTap); });
-        touch_button_.OnDoubleClick([this]() { cat_->OnTouch(CatTouch::kDoubleTap); });
-        touch_button_.OnLongPress([this]() { cat_->OnTouch(CatTouch::kHold); });
+        boot_button_.OnLongPress([]() { cat_storage::FactoryReset(); });
+        touch_button_.OnClick([this]() { cat_->Send(CatEvent::kTap); });
+        touch_button_.OnDoubleClick([this]() { cat_->Send(CatEvent::kDoubleTap); });
+        touch_button_.OnLongPress([this]() { cat_->Send(CatEvent::kHold); });
+    }
+
+    void OnWifiEvent(NetworkEvent event) {
+        switch (event) {
+            case NetworkEvent::Connected:
+                http_->Start();
+                if (joining_new_wifi_) {
+                    joining_new_wifi_ = false;
+                    display_->ClearChatMessages();  // the setup instructions
+                    cat_->Send(CatEvent::kGoodNews);
+                }
+                break;
+            case NetworkEvent::WifiConfigModeEnter:
+                // The setup hotspot is open to anyone nearby.
+                http_->Stop();
+                joining_new_wifi_ = true;
+                break;
+            default:
+                break;
+        }
     }
 
 public:
     LuckyCatBoard()
-        : boot_button_(BOOT_BUTTON_GPIO),
+        : boot_button_(BOOT_BUTTON_GPIO, /*active_high=*/false, /*long_press_time=*/10000),
           touch_button_(TOUCH_BUTTON_GPIO, /*active_high=*/true, /*long_press_time=*/2000) {
         InitializeSensorBus();
         InitializeDisplay();
-        cat_ = std::make_unique<CatController>(display_, sensor_bus_);
+        cat_ = std::make_unique<CatController>(display_, pairing_, sensor_bus_);
+        http_ = std::make_unique<CatHttp>(*cat_, *display_, pairing_);
         InitializeButtons();
         GetBacklight()->RestoreBrightness();
     }
 
     // Called once the display and the audio service are running.
     void StartNetwork() override {
-        cat_clock::SetTimezone();
+        cat_->ApplyProfile(cat_storage::LoadProfile());
         cat_->Start();
         WifiBoard::StartNetwork();
         cat_clock::StartSync();
+    }
+
+    void SetNetworkEventCallback(NetworkEventCallback callback) override {
+        WifiBoard::SetNetworkEventCallback(
+            [this, callback = std::move(callback)](NetworkEvent event, const std::string& data) {
+                callback(event, data);
+                Application::GetInstance().Schedule([this, event]() { OnWifiEvent(event); });
+            });
     }
 
     // The light ring belongs to the cat, not to the assistant's status LED.

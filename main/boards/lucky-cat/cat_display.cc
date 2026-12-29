@@ -201,23 +201,26 @@ void CatDisplay::Animate() {
 
 void CatDisplay::SetChatMessage(const char* role, const char* content) {
     DisplayLockGuard lock(this);
+    caption_text_ = content != nullptr ? content : "";
     if (caption_ != nullptr) {
-        lv_label_set_text(caption_, content != nullptr ? content : "");
+        lv_label_set_text(caption_, caption_text_.c_str());
     }
 }
 
 void CatDisplay::RemoveChatMessage(const char* role, const char* content) {
     DisplayLockGuard lock(this);
-    if (caption_ != nullptr && content != nullptr &&
-        std::strcmp(lv_label_get_text(caption_), content) == 0) {
-        lv_label_set_text(caption_, "");
+    if (content != nullptr && caption_text_ == content) {
+        SetChatMessage(role, "");
     }
 }
 
 void CatDisplay::ClearChatMessages() { SetChatMessage("system", ""); }
 
-void CatDisplay::ShowBanner(const std::string& text) {
+void CatDisplay::ShowBanner(const std::string& text, bool is_private) {
     DisplayLockGuard lock(this);
+    banner_text_ = text;
+    banner_visible_ = true;
+    banner_private_ = is_private;
     if (banner_ != nullptr) {
         lv_label_set_text(banner_, text.c_str());
         SetVisible(banner_, true);
@@ -227,8 +230,17 @@ void CatDisplay::ShowBanner(const std::string& text) {
 
 void CatDisplay::HideBanner() {
     DisplayLockGuard lock(this);
+    banner_visible_ = false;
     if (banner_ != nullptr) {
         SetVisible(banner_, false);
         SetVisible(caption_, true);
     }
+}
+
+std::string CatDisplay::PublicCaption() {
+    DisplayLockGuard lock(this);
+    if (!banner_visible_) {
+        return caption_text_;
+    }
+    return banner_private_ ? "" : banner_text_;
 }

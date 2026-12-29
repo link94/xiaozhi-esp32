@@ -17,6 +17,9 @@ enum class CatState {
     kError,
 };
 
+// The name used in the phone API.
+const char* CatStateName(CatState state);
+
 enum class TapResult { kNone, kHappy, kStopSpeaking, kStopRinging };
 
 // Decides what the cat is doing. Plain C++ so it can be tested on a PC; the caller supplies the
