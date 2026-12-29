@@ -75,7 +75,8 @@ void CatHttp::Register(const char* path, httpd_method_t method) {
         auto* self = static_cast<CatHttp*>(req->user_ctx);
         if (needs_token && !self->HasValidToken(req)) {
             SendError(req, "401 Unauthorized", "unauthorized", "Cần ghép đôi lại");
-            return ESP_FAIL;
+            // Closing at once can lose the reply, and the app would not know that it must pair again.
+            return req->content_len <= kMaxBody ? ESP_OK : ESP_FAIL;
         }
         return (self->*handler)(req);
     };
