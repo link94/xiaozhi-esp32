@@ -94,3 +94,27 @@ bool ApplyProfileJson(const std::string& json, CatProfile& profile) {
     profile = changed;
     return true;
 }
+
+cJSON* NightLightToJson(const NightLight& light) {
+    cJSON* root = cJSON_CreateObject();
+    cJSON_AddBoolToObject(root, "enabled", light.enabled);
+    cJSON_AddNumberToObject(root, "brightness", light.brightness);
+    cJSON_AddNumberToObject(root, "offAfterMinutes", light.off_after_minutes);
+    return root;
+}
+
+std::optional<NightLight> ParseNightLight(const std::string& json) {
+    JsonPtr root(cJSON_ParseWithOpts(json.c_str(), nullptr, true), cJSON_Delete);
+    const cJSON* enabled = cJSON_GetObjectItemCaseSensitive(root.get(), "enabled");
+    const cJSON* brightness = cJSON_GetObjectItemCaseSensitive(root.get(), "brightness");
+    const cJSON* minutes = cJSON_GetObjectItemCaseSensitive(root.get(), "offAfterMinutes");
+    const auto is_int = [](const cJSON* item) {
+        return cJSON_IsNumber(item) && item->valuedouble == item->valueint;
+    };
+    if (!cJSON_IsBool(enabled) || !is_int(brightness) || !is_int(minutes)) {
+        return std::nullopt;
+    }
+    const NightLight light{static_cast<bool>(cJSON_IsTrue(enabled)), brightness->valueint,
+                           minutes->valueint};
+    return light.IsValid() ? std::optional(light) : std::nullopt;
+}

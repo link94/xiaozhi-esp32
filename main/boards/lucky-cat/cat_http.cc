@@ -75,7 +75,8 @@ void CatHttp::Register(const char* path, httpd_method_t method) {
         auto* self = static_cast<CatHttp*>(req->user_ctx);
         if (needs_token && !self->HasValidToken(req)) {
             SendError(req, "401 Unauthorized", "unauthorized", "Cần ghép đôi lại");
-            return ESP_FAIL;
+            // Closing at once can lose the reply, and the app would not know that it must pair again.
+            return req->content_len <= kMaxBody ? ESP_OK : ESP_FAIL;
         }
         return (self->*handler)(req);
     };
@@ -108,6 +109,7 @@ void CatHttp::Start() {
     Register<&CatHttp::GetReminders>("/reminders", HTTP_GET);
     Register<&CatHttp::PostReminder>("/reminders", HTTP_POST);
     Register<&CatHttp::DeleteReminder>("/reminders/*", HTTP_DELETE);
+    Register<&CatHttp::PutNightLight>("/night-light", HTTP_PUT);
     Register<&CatHttp::PostFactoryReset>("/factory-reset", HTTP_POST);
 
     // Without mDNS the app still works with the address shown next to the pairing code.
@@ -177,6 +179,7 @@ esp_err_t CatHttp::GetStatus(httpd_req_t* req) {
         cJSON_AddNullToObject(root.get(), "humidity");
     }
     cJSON_AddBoolToObject(root.get(), "timeSynced", !cat_clock::Today().empty());
+    cJSON_AddItemToObject(root.get(), "nightLight", NightLightToJson(cat_.night_light()));
     return SendJson(req, root);
 }
 
@@ -248,6 +251,21 @@ esp_err_t CatHttp::DeleteReminder(httpd_req_t* req) {
     }
     httpd_resp_set_status(req, "204 No Content");
     return httpd_resp_send(req, nullptr, 0);
+}
+
+esp_err_t CatHttp::PutNightLight(httpd_req_t* req) {
+    std::string body;
+    if (!ReadBody(req, body)) {
+        return ESP_FAIL;
+    }
+    const auto light = ParseNightLight(body);
+    if (!light) {
+        return SendBadRequest(req);
+    }
+    if (!cat_.SetNightLight(*light)) {
+        return SendError(req, "500 Internal Server Error", "storage", "Mèo không lưu được");
+    }
+    return SendJson(req, JsonPtr(NightLightToJson(cat_.night_light()), cJSON_Delete));
 }
 
 esp_err_t CatHttp::PostFactoryReset(httpd_req_t* req) {
