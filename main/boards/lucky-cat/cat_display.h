@@ -1,0 +1,35 @@
+#ifndef CAT_DISPLAY_H
+#define CAT_DISPLAY_H
+
+#include "cat_logic/cat_state.h"
+#include "display/lcd_display.h"
+
+// Draws the cat's face over the standard UI. The assistant calls SetEmotion() on its own; those
+// calls are ignored so that the face, arm, lights and sound always show the same state.
+class CatDisplay : public SpiLcdDisplay {
+public:
+    using SpiLcdDisplay::SpiLcdDisplay;
+
+    void SetupUI() override;
+    bool SetEmotion(const char* emotion) override { return true; }
+    void SetChatMessage(const char* role, const char* content) override;
+    void RemoveChatMessage(const char* role, const char* content) override;
+    void ClearChatMessages() override;
+
+    void ShowFace(CatState state);
+
+private:
+    lv_obj_t* face_ = nullptr;
+    lv_obj_t* eyes_[2] = {};
+    lv_obj_t* eye_arcs_[2] = {};
+    lv_obj_t* cheeks_[2] = {};
+    lv_obj_t* mouth_arc_ = nullptr;
+    lv_obj_t* mouth_open_ = nullptr;
+    lv_obj_t* caption_ = nullptr;
+    CatState state_ = CatState::kIdle;
+    int tick_ = 0;
+
+    void Animate();
+};
+
+#endif  // CAT_DISPLAY_H

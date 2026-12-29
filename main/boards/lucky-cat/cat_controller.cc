@@ -1,0 +1,188 @@
+#include "cat_controller.h"
+
+#include <esp_log.h>
+#include <esp_timer.h>
+
+#include <string_view>
+
+#include "application.h"
+
+#define TAG "CatController"
+
+#define CAT_SOUND(name)                                                              \
+    extern const char name##_start[] asm("_binary_" #name "_ogg_start");             \
+    extern const char name##_end[] asm("_binary_" #name "_ogg_end");                 \
+    static std::string_view name() {                                                 \
+        return {name##_start, static_cast<size_t>(name##_end - name##_start)};       \
+    }
+
+CAT_SOUND(cat_greeting)
+CAT_SOUND(cat_happy)
+CAT_SOUND(cat_offline)
+CAT_SOUND(cat_error)
+
+namespace {
+
+constexpr int kTickMs = 50;
+constexpr int kGreetingMs = 3600;
+
+int64_t NowMs() { return esp_timer_get_time() / 1000; }
+
+void PlaySound(std::string_view sound) {
+    Application::GetInstance().Schedule(
+        [sound]() { Application::GetInstance().PlaySound(sound); });
+}
+
+// What the voice assistant is doing, as the cat shows it.
+CatState ConversationState() {
+    switch (Application::GetInstance().GetDeviceState()) {
+        case kDeviceStateConnecting:
+            return CatState::kThinking;
+        case kDeviceStateListening:
+        case kDeviceStateAudioTesting:
+            return CatState::kListening;
+        case kDeviceStateSpeaking:
+        case kDeviceStateNotifying:
+            return CatState::kSpeaking;
+        default:
+            return CatState::kIdle;
+    }
+}
+
+}  // namespace
+
+CatController::CatController(CatDisplay* display, i2c_master_bus_handle_t sensor_bus)
+    : display_(display),
+      sensor_bus_(sensor_bus),
+      touches_(xQueueCreate(4, sizeof(CatTouch))),
+      state_machine_(NowMs()) {}
+
+void CatController::Start() {
+    xTaskCreate(
+        [](void* arg) {
+            static_cast<CatController*>(arg)->Run();
+        },
+        "cat", 6144, this, 3, nullptr);
+}
+
+void CatController::OnTouch(CatTouch touch) { xQueueSend(touches_, &touch, 0); }
+
+void CatController::Run() {
+    distance_.Start(sensor_bus_);
+    CatState shown = CatState::kIdle;
+    ShowState(shown, NowMs());
+
+    while (true) {
+        CatTouch touch;
+        const bool touched = xQueueReceive(touches_, &touch, pdMS_TO_TICKS(kTickMs)) == pdTRUE;
+        const int64_t now_ms = NowMs();
+
+        state_machine_.SetConversation(ConversationState(), now_ms);
+        if (touched) {
+            HandleTouch(touch, now_ms);
+        }
+        ReadDistance(now_ms);
+
+        const CatState state = state_machine_.Update(now_ms);
+        if (state != shown) {
+            shown = state;
+            ShowState(state, now_ms);
+        }
+        outputs_.Update(now_ms);
+    }
+}
+
+void CatController::HandleTouch(CatTouch touch, int64_t now_ms) {
+    auto& app = Application::GetInstance();
+    switch (touch) {
+        case CatTouch::kTap:
+            if (state_machine_.OnTap(now_ms) == TapResult::kStopSpeaking) {
+                app.Schedule([]() {
+                    if (Application::GetInstance().GetDeviceState() == kDeviceStateSpeaking) {
+                        Application::GetInstance().AbortSpeaking(kAbortReasonNone);
+                    }
+                });
+            }
+            break;
+        case CatTouch::kDoubleTap:
+            state_machine_.KeepAwake(now_ms);
+            switch (app.GetDeviceState()) {
+                case kDeviceStateIdle:
+                case kDeviceStateListening:
+                case kDeviceStateSpeaking:
+                    app.ToggleChatState();
+                    break;
+                case kDeviceStateConnecting:
+                    break;
+                default:  // No Wi-Fi yet, or the server has not answered.
+                    PlaySound(cat_offline());
+                    break;
+            }
+            break;
+        case CatTouch::kHold:
+            // The daily fortune (user story 2) starts here.
+            state_machine_.KeepAwake(now_ms);
+            break;
+    }
+}
+
+void CatController::ReadDistance(int64_t now_ms) {
+    int distance_mm;
+    if (distance_.Read(distance_mm) && presence_.Update(distance_mm, now_ms)) {
+        state_machine_.Show(CatState::kGreeting, now_ms, kGreetingMs);
+    }
+    if (presence_.present()) {
+        state_machine_.KeepAwake(now_ms);
+    }
+}
+
+// The only place that decides how a state looks, moves and sounds.
+void CatController::ShowState(CatState state, int64_t now_ms) {
+    ESP_LOGI(TAG, "State %d", static_cast<int>(state));
+    display_->ShowFace(state);
+
+    int wave_ms = 0;
+    switch (state) {
+        case CatState::kSleeping:
+            outputs_.LightSolid({});
+            break;
+        case CatState::kIdle:
+            outputs_.LightSolid({60, 40, 10});
+            break;
+        case CatState::kGreeting:
+            wave_ms = kGreetingMs;
+            outputs_.LightScroll({255, 170, 40});
+            PlaySound(cat_greeting());
+            break;
+        case CatState::kHappy:
+            outputs_.LightBreathe({255, 80, 150});
+            PlaySound(cat_happy());
+            break;
+        case CatState::kFortune:
+            wave_ms = 3000;
+            outputs_.LightScroll({255, 80, 150});
+            break;
+        case CatState::kListening:
+            outputs_.LightSolid({0, 200, 255});
+            break;
+        case CatState::kThinking:
+            outputs_.LightScroll({140, 100, 255});
+            break;
+        case CatState::kSpeaking:
+            outputs_.LightBreathe({0, 200, 255});
+            break;
+        case CatState::kRinging:
+            wave_ms = 3000;
+            outputs_.LightBreathe({255, 120, 0});
+            break;
+        case CatState::kCelebrating:
+            wave_ms = 5000;
+            outputs_.LightScroll({255, 200, 0});
+            break;
+        case CatState::kError:
+            outputs_.LightSolid({255, 0, 0});
+            PlaySound(cat_error());
+            break;
+    }
+    outputs_.Wave(now_ms, wave_ms);
+}

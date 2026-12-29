@@ -1,0 +1,13 @@
+{
+    "type": "lucky-cat",
+    "target": "esp32s3",
+    "builds": [
+        {
+            "name": "lucky-cat",
+            "sdkconfig_append": [
+                "CONFIG_WAKE_WORD_DISABLED=y",
+                "CONFIG_OTA_URL=\"http://lucky-cat-server.local:8003/xiaozhi/ota/\""
+            ]
+        }
+    ]
+}

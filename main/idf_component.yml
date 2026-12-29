@@ -134,6 +134,11 @@ dependencies:
     version: ^1.6.5
     rules:
     - if: target in [esp32p4]
+  # Lucky Cat Board
+  pkolt/vl53l0x:
+    version: ==1.0.0
+    rules:
+    - if: target in [esp32s3]
   espfriends/servo_dog_ctrl:
     version: ^0.2.0
     rules:
