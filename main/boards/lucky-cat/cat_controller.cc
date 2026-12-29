@@ -13,6 +13,7 @@
 #include "board.h"
 #include "cat_clock.h"
 #include "cat_logic/fortune.h"
+#include "cat_logic/money.h"
 #include "cat_logic/quiet_hours.h"
 #include "cat_http.h"
 #include "cat_storage.h"
@@ -34,11 +35,13 @@ CAT_SOUND(cat_fortune)
 CAT_SOUND(cat_offline)
 CAT_SOUND(cat_error)
 CAT_SOUND(cat_reminder)
+CAT_SOUND(cat_money)
 
 namespace {
 
 constexpr int kTickMs = 50;
 constexpr int kGreetingMs = 3600;
+constexpr int kCelebrateMs = 6000;
 constexpr int kNoticeMs = 15000;
 constexpr int kRingWaveMs = 3000;
 constexpr int kRemindersEveryMs = 1000;
@@ -124,6 +127,11 @@ void CatController::Start() {
 
 void CatController::Send(CatEvent event) { xQueueSend(events_, &event, 0); }
 
+void CatController::Celebrate(int64_t amount) {
+    money_ = amount;
+    Send(CatEvent::kMoney);
+}
+
 void CatController::ApplyProfile(const CatProfile& profile) {
     cat_clock::SetTimezone(profile.timezone);
     light_percent_ = profile.led_brightness;
@@ -203,7 +211,8 @@ void CatController::Run() {
 }
 
 void CatController::HandleEvent(CatEvent event, int64_t now_ms) {
-    if (event != CatEvent::kGoodNews && state_ == CatState::kRinging) {
+    const bool touch = event != CatEvent::kGoodNews && event != CatEvent::kMoney;
+    if (touch && state_ == CatState::kRinging) {
         state_machine_.KeepAwake(now_ms);
         reminders_.Dismiss();
         UpdateReminders(now_ms);
@@ -242,6 +251,11 @@ void CatController::HandleEvent(CatEvent event, int64_t now_ms) {
             break;
         case CatEvent::kGoodNews:
             state_machine_.Show(CatState::kHappy, now_ms, CatStateMachine::kHappyMs);
+            break;
+        case CatEvent::kMoney:
+            // Dropped while a reminder rings or somebody is talking to the cat.
+            state_machine_.Show(CatState::kCelebrating, now_ms, kCelebrateMs);
+            UpdateBanner();  // the amount, when it already celebrates an earlier one
             break;
     }
 }
@@ -489,8 +503,11 @@ void CatController::ShowState(CatState state, int64_t now_ms) {
             PlaySound(cat_reminder());
             break;
         case CatState::kCelebrating:
-            wave_ms = 5000;
+            wave_ms = kCelebrateMs;
             outputs_.LightScroll({255, 200, 0});
+            if (!quiet_) {  // money can wait until morning, a reminder cannot
+                PlaySound(cat_money());
+            }
             break;
         case CatState::kError:
             outputs_.LightSolid({255, 0, 0});
@@ -531,6 +548,11 @@ void CatController::UpdateBanner() {
                              /*is_private=*/true);
     } else if (state_ == CatState::kRinging && !ringing_text_.empty()) {
         display_->ShowBanner(ringing_text_);
+    } else if (state_ == CatState::kCelebrating) {
+        const int64_t amount = money_;
+        // Private: the owner agreed to show it on the cat, not on every paired phone.
+        display_->ShowBanner(amount > 0 ? "Tiền về: +" + FormatMoney(amount) : "Tiền về!",
+                             /*is_private=*/amount > 0);
     } else if (notice_until_ms_ != 0) {
         display_->ShowBanner(notice_);
     } else if (!fortune_banner_.empty()) {

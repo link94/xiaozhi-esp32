@@ -44,6 +44,7 @@ private:
     esp_err_t GetReminders(httpd_req_t* req);
     esp_err_t PostReminder(httpd_req_t* req);
     esp_err_t DeleteReminder(httpd_req_t* req);
+    esp_err_t PostMoneyEvent(httpd_req_t* req);
     esp_err_t PutNightLight(httpd_req_t* req);
     esp_err_t PostFactoryReset(httpd_req_t* req);
 };
