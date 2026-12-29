@@ -6,6 +6,7 @@
             "name": "lucky-cat",
             "sdkconfig_append": [
                 "CONFIG_WAKE_WORD_DISABLED=y",
+                "CONFIG_LWIP_SNTP_MAX_SERVERS=3",
                 "CONFIG_OTA_URL=\"http://lucky-cat-server.local:8003/xiaozhi/ota/\""
             ]
         }

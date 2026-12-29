@@ -30,11 +30,16 @@ CAT_SOUND(cat_happy)
 CAT_SOUND(cat_fortune)
 CAT_SOUND(cat_offline)
 CAT_SOUND(cat_error)
+CAT_SOUND(cat_reminder)
 
 namespace {
 
 constexpr int kTickMs = 50;
 constexpr int kGreetingMs = 3600;
+constexpr int kNoticeMs = 15000;
+constexpr int kRingWaveMs = 3000;
+constexpr int kRemindersEveryMs = 1000;
+constexpr int kRoomEveryMs = 30000;
 constexpr int kConsentMs = 20000;
 constexpr int kFortuneEffectMs = 1800;
 constexpr int kFortuneMs = kFortuneEffectMs + 10000;
@@ -90,9 +95,10 @@ void GiveUp() {
 }  // namespace
 
 CatController::CatController(CatDisplay* display, CatPairing& pairing,
-                             i2c_master_bus_handle_t sensor_bus)
+                             CatReminders& reminders, i2c_master_bus_handle_t sensor_bus)
     : display_(display),
       pairing_(pairing),
+      reminders_(reminders),
       sensor_bus_(sensor_bus),
       events_(xQueueCreate(4, sizeof(CatEvent))),
       state_machine_(NowMs()) {}
@@ -120,6 +126,8 @@ void CatController::ApplyProfile(const CatProfile& profile) {
 
 void CatController::Run() {
     distance_.Start(sensor_bus_);
+    room_.Start(sensor_bus_);
+    ReadRoom(NowMs());
     int shown_light_percent = 100;
     ShowState(state_, NowMs());
 
@@ -133,6 +141,12 @@ void CatController::Run() {
             HandleEvent(event, now_ms);
         }
         ReadDistance(now_ms);
+        if (now_ms - room_checked_ms_ >= kRoomEveryMs) {
+            ReadRoom(now_ms);
+        }
+        if (now_ms - reminders_checked_ms_ >= kRemindersEveryMs) {
+            UpdateReminders(now_ms);
+        }
         if (light_percent_ != shown_light_percent) {
             shown_light_percent = light_percent_;
             outputs_.SetLightBrightness(shown_light_percent);
@@ -154,6 +168,9 @@ void CatController::Run() {
             state_ = state;
             ShowState(state, now_ms);
         }
+        if (state == CatState::kRinging && conversation_.state() == CatState::kListening) {
+            StopListening();  // The microphone must not stay on without the listening face.
+        }
         if (reveal_fortune_at_ms_ != 0 && now_ms >= reveal_fortune_at_ms_) {
             reveal_fortune_at_ms_ = 0;
             RevealFortune();
@@ -163,6 +180,12 @@ void CatController::Run() {
 }
 
 void CatController::HandleEvent(CatEvent event, int64_t now_ms) {
+    if (event != CatEvent::kGoodNews && state_ == CatState::kRinging) {
+        state_machine_.KeepAwake(now_ms);
+        reminders_.Dismiss();
+        UpdateReminders(now_ms);
+        return;
+    }
     auto& app = Application::GetInstance();
     switch (event) {
         case CatEvent::kTap:
@@ -205,6 +228,9 @@ void CatController::FollowConversation(int64_t now_ms) {
     const auto action = conversation_.Update(AssistantState(), display_->TakeSpeaker(),
                                              app.IsVoiceDetected(), now_ms);
     state_machine_.SetConversation(conversation_.state(), now_ms);
+    if (conversation_.state() == CatState::kIdle || conversation_.state() == CatState::kListening) {
+        display_->SetMood(Mood::kNone);
+    }
     switch (action) {
         case ConversationAction::kNone:
             break;
@@ -253,6 +279,74 @@ void CatController::ReadDistance(int64_t now_ms) {
     }
 }
 
+void CatController::ReadRoom(int64_t now_ms) {
+    room_checked_ms_ = now_ms;
+    float celsius = NAN, humidity = NAN;
+    room_.Read(celsius, humidity);
+    celsius_ = celsius;
+    humidity_ = humidity;
+    ShowClimate();
+}
+
+std::optional<CatController::Climate> CatController::climate() const {
+    const Climate climate{celsius_, humidity_};
+    if (std::isnan(climate.celsius) || std::isnan(climate.humidity)) {
+        return std::nullopt;
+    }
+    return climate;
+}
+
+void CatController::ShowClimate() {
+    char text[32] = "";
+    const auto now = climate();
+    if (state_ == CatState::kIdle && now.has_value()) {
+        snprintf(text, sizeof(text), "%.0f°C   %.0f%%", now->celsius, now->humidity);
+    }
+    display_->ShowClimate(text);
+}
+
+void CatController::UpdateReminders(int64_t now_ms) {
+    reminders_checked_ms_ = now_ms;
+    const bool sound = reminders_.Update();
+    std::string text = reminders_.RingingText();
+    state_machine_.SetRinging(!text.empty());
+    if (text != ringing_text_) {
+        ringing_text_ = std::move(text);
+        UpdateBanner();
+    }
+    // The first sound comes with the ringing face, which waits for the current sentence.
+    if (sound && state_ == CatState::kRinging) {
+        Ring(now_ms);
+    }
+
+    if (notice_until_ms_ != 0 && now_ms >= notice_until_ms_) {
+        notice_until_ms_ = 0;
+        UpdateBanner();
+    }
+    if (std::string confirmation = reminders_.TakeConfirmation(); !confirmation.empty()) {
+        ShowNotice(std::move(confirmation), now_ms);
+    }
+    const CatState state = state_;
+    const bool free = state == CatState::kIdle || state == CatState::kHappy;
+    if (notice_until_ms_ == 0 && free && (presence_.present() || state == CatState::kHappy)) {
+        if (std::string missed = reminders_.TakeMissed(); !missed.empty()) {
+            ShowNotice(std::move(missed), now_ms);
+        }
+    }
+}
+
+void CatController::ShowNotice(std::string text, int64_t now_ms) {
+    notice_ = std::move(text);
+    notice_until_ms_ = now_ms + kNoticeMs;
+    state_machine_.Show(CatState::kHappy, now_ms, CatStateMachine::kHappyMs);
+    UpdateBanner();
+}
+
+void CatController::Ring(int64_t now_ms) {
+    PlaySound(cat_reminder());
+    outputs_.Wave(now_ms, kRingWaveMs);
+}
+
 // The only place that decides how a state looks, moves and sounds.
 void CatController::ShowState(CatState state, int64_t now_ms) {
     ESP_LOGI(TAG, "State %d", static_cast<int>(state));
@@ -294,8 +388,9 @@ void CatController::ShowState(CatState state, int64_t now_ms) {
             outputs_.LightBreathe({0, 200, 255});
             break;
         case CatState::kRinging:
-            wave_ms = 3000;
+            wave_ms = kRingWaveMs;
             outputs_.LightBreathe({255, 120, 0});
+            PlaySound(cat_reminder());
             break;
         case CatState::kCelebrating:
             wave_ms = 5000;
@@ -309,6 +404,7 @@ void CatController::ShowState(CatState state, int64_t now_ms) {
     }
     outputs_.Wave(now_ms, wave_ms);
     UpdateBanner();
+    ShowClimate();
 }
 
 void CatController::RevealFortune() {
@@ -337,6 +433,10 @@ void CatController::UpdateBanner() {
                                  WifiManager::GetInstance().GetIpAddress() + ":" +
                                  std::to_string(CatHttp::kPort),
                              /*is_private=*/true);
+    } else if (state_ == CatState::kRinging && !ringing_text_.empty()) {
+        display_->ShowBanner(ringing_text_);
+    } else if (notice_until_ms_ != 0) {
+        display_->ShowBanner(notice_);
     } else if (!fortune_banner_.empty()) {
         display_->ShowBanner(fortune_banner_);
     } else {

@@ -28,7 +28,7 @@ struct Face {
     bool cheeks;
 };
 
-Face FaceFor(CatState state) {
+Face FaceFor(CatState state, Mood mood) {
     switch (state) {
         case CatState::kSleeping:
             return {Eyes::kClosed, 0, 0, 0, 0, Mouth::kNone, 0x4A6A80, false};
@@ -42,6 +42,12 @@ Face FaceFor(CatState state) {
         case CatState::kThinking:
             return {Eyes::kOpen, 46, 34, 16, -14, Mouth::kNone, 0xB9A5FF, false};
         case CatState::kSpeaking:
+            if (mood == Mood::kSunny) {
+                return {Eyes::kSmiling, 0, 0, 0, 0, Mouth::kOpen, 0xFFD54A, true};
+            }
+            if (mood == Mood::kRainy) {
+                return {Eyes::kOpen, 46, 34, 0, 8, Mouth::kOpen, 0x6FA8FF, false};
+            }
             return {Eyes::kOpen, 46, 62, 0, 0, Mouth::kOpen, 0xBFEFFF, true};
         case CatState::kRinging:
             return {Eyes::kOpen, 58, 78, 0, 0, Mouth::kOpen, 0xFFA040, false};
@@ -133,6 +139,11 @@ void CatDisplay::SetupUI() {
         caption_ = CreateCaption(face_, width_ - 16);
         banner_ = CreateCaption(face_, width_ - 16);
         SetVisible(banner_, false);
+        climate_ = lv_label_create(face_);
+        lv_obj_set_style_text_font(climate_, &font_cat_20, 0);
+        lv_obj_set_style_text_color(climate_, lv_color_hex(0x9AA8B0), 0);
+        lv_obj_align(climate_, LV_ALIGN_TOP_MID, 0, 4);
+        lv_label_set_text(climate_, "");
 
         lv_timer_create(
             [](lv_timer_t* timer) {
@@ -151,7 +162,7 @@ void CatDisplay::ShowFace(CatState state) {
     state_ = state;
     tick_ = 0;
 
-    const Face face = FaceFor(state);
+    const Face face = FaceFor(state, mood_);
     const auto color = lv_color_hex(face.color);
     for (int i = 0; i < 2; i++) {
         const int x = (i == 0 ? -kEyeX : kEyeX) + face.look_x;
@@ -189,7 +200,7 @@ void CatDisplay::ShowFace(CatState state) {
 // Runs in the LVGL task, which already holds the display lock.
 void CatDisplay::Animate() {
     tick_++;
-    const Face face = FaceFor(state_);
+    const Face face = FaceFor(state_, mood_);
     if (face.eyes == Eyes::kOpen && state_ != CatState::kError) {
         const bool blink = tick_ % kBlinkEveryTicks == 0;
         for (auto* eye : eyes_) {
@@ -198,6 +209,21 @@ void CatDisplay::Animate() {
     }
     if (face.mouth == Mouth::kOpen) {
         lv_obj_set_height(mouth_open_, tick_ % 4 < 2 ? 24 : 10);
+    }
+}
+
+void CatDisplay::SetMood(Mood mood) {
+    DisplayLockGuard lock(this);
+    if (mood != mood_) {
+        mood_ = mood;
+        ShowFace(state_);
+    }
+}
+
+void CatDisplay::ShowClimate(const std::string& text) {
+    DisplayLockGuard lock(this);
+    if (climate_ != nullptr) {
+        lv_label_set_text(climate_, text.c_str());
     }
 }
 

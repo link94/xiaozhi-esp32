@@ -14,11 +14,12 @@
 #include "cat_display.h"
 #include "cat_http.h"
 #include "cat_pairing.h"
+#include "cat_reminders.h"
 #include "cat_storage.h"
+#include "cat_tools.h"
 #include "codecs/no_audio_codec.h"
 #include "config.h"
 #include "led/led.h"
-#include "mcp_server.h"
 #include "wifi_board.h"
 #include "wifi_manager.h"
 
@@ -29,6 +30,7 @@ private:
     i2c_master_bus_handle_t sensor_bus_ = nullptr;
     CatDisplay* display_ = nullptr;
     CatPairing pairing_;
+    CatReminders reminders_;
     std::unique_ptr<CatController> cat_;
     std::unique_ptr<CatHttp> http_;
     bool joining_new_wifi_ = false;
@@ -96,20 +98,6 @@ private:
         touch_button_.OnLongPress([this]() { cat_->Send(CatEvent::kHold); });
     }
 
-    void InitializeTools() {
-        McpServer::GetInstance().AddTool(
-            "self.cat.get_names",
-            "Returns the cat's own name and how the cat must address its owner. Call it once before "
-            "the first answer of a conversation.",
-            PropertyList(), [](const PropertyList&) -> ReturnValue {
-                const CatProfile profile = cat_storage::LoadProfile();
-                cJSON* names = cJSON_CreateObject();
-                cJSON_AddStringToObject(names, "cat", profile.cat_name.c_str());
-                cJSON_AddStringToObject(names, "owner", profile.owner_title.c_str());
-                return names;
-            });
-    }
-
     void OnWifiEvent(NetworkEvent event) {
         switch (event) {
             case NetworkEvent::Connected:
@@ -136,16 +124,17 @@ public:
           touch_button_(TOUCH_BUTTON_GPIO, /*active_high=*/true, /*long_press_time=*/2000) {
         InitializeSensorBus();
         InitializeDisplay();
-        cat_ = std::make_unique<CatController>(display_, pairing_, sensor_bus_);
-        http_ = std::make_unique<CatHttp>(*cat_, *display_, pairing_);
+        cat_ = std::make_unique<CatController>(display_, pairing_, reminders_, sensor_bus_);
+        http_ = std::make_unique<CatHttp>(*cat_, *display_, pairing_, reminders_);
         InitializeButtons();
-        InitializeTools();
+        RegisterCatTools(*cat_, *display_, reminders_);
         GetBacklight()->RestoreBrightness();
     }
 
     // Called once the display and the audio service are running.
     void StartNetwork() override {
         cat_->ApplyProfile(cat_storage::LoadProfile());
+        reminders_.Load();  // after the timezone
         cat_->Start();
         WifiBoard::StartNetwork();
         cat_clock::StartSync();

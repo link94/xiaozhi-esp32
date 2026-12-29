@@ -6,6 +6,7 @@
 
 #include "cat_logic/cat_state.h"
 #include "cat_logic/conversation.h"
+#include "cat_logic/weather.h"
 #include "display/lcd_display.h"
 
 // Draws the cat's face over the standard UI. The assistant calls SetEmotion() on its own; those
@@ -22,6 +23,10 @@ public:
     void ClearChatMessages() override;
 
     void ShowFace(CatState state);
+    // Changes the speaking face until it is set back.
+    void SetMood(Mood mood);
+    // A small line at the top; an empty text hides it.
+    void ShowClimate(const std::string& text);
     // Covers the caption without losing it: it may hold the Wi-Fi instructions.
     // `is_private` keeps the text out of PublicCaption().
     void ShowBanner(const std::string& text, bool is_private = false);
@@ -40,6 +45,7 @@ private:
     lv_obj_t* mouth_open_ = nullptr;
     lv_obj_t* caption_ = nullptr;
     lv_obj_t* banner_ = nullptr;
+    lv_obj_t* climate_ = nullptr;
     // Copies, because a label replaces the end of a text that is too long with dots.
     std::string caption_text_;
     std::atomic<Speaker> speaker_ = Speaker::kNone;
@@ -47,6 +53,7 @@ private:
     bool banner_visible_ = false;
     bool banner_private_ = false;
     CatState state_ = CatState::kIdle;
+    Mood mood_ = Mood::kNone;
     int tick_ = 0;
 
     void Animate();

@@ -4,6 +4,8 @@
 #include <esp_log.h>
 #include <mdns.h>
 
+#include <cmath>
+#include <cstdlib>
 #include <memory>
 
 #include "cat_clock.h"
@@ -25,10 +27,10 @@ esp_err_t SendJson(httpd_req_t* req, const std::string& json, const char* status
     return httpd_resp_send(req, json.data(), json.size());
 }
 
-esp_err_t SendJson(httpd_req_t* req, const JsonPtr& root) {
+esp_err_t SendJson(httpd_req_t* req, const JsonPtr& root, const char* status = "200 OK") {
     std::unique_ptr<char, decltype(&cJSON_free)> text(cJSON_PrintUnformatted(root.get()),
                                                       cJSON_free);
-    return text != nullptr ? SendJson(req, std::string(text.get())) : ESP_ERR_NO_MEM;
+    return text != nullptr ? SendJson(req, std::string(text.get()), status) : ESP_ERR_NO_MEM;
 }
 
 // `error` and `message` are fixed texts that need no escaping.
@@ -91,6 +93,8 @@ void CatHttp::Start() {
     // The assistant needs the rest of the 10 sockets.
     config.max_open_sockets = 3;
     config.lru_purge_enable = true;
+    config.max_uri_handlers = 12;
+    config.uri_match_fn = httpd_uri_match_wildcard;
     esp_err_t err = httpd_start(&server_, &config);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "Server failed to start: %s", esp_err_to_name(err));
@@ -101,6 +105,9 @@ void CatHttp::Start() {
     Register<&CatHttp::GetStatus>("/status", HTTP_GET);
     Register<&CatHttp::GetProfile>("/profile", HTTP_GET);
     Register<&CatHttp::PatchProfile>("/profile", HTTP_PATCH);
+    Register<&CatHttp::GetReminders>("/reminders", HTTP_GET);
+    Register<&CatHttp::PostReminder>("/reminders", HTTP_POST);
+    Register<&CatHttp::DeleteReminder>("/reminders/*", HTTP_DELETE);
     Register<&CatHttp::PostFactoryReset>("/factory-reset", HTTP_POST);
 
     // Without mDNS the app still works with the address shown next to the pairing code.
@@ -162,9 +169,13 @@ esp_err_t CatHttp::GetStatus(httpd_req_t* req) {
     JsonPtr root(cJSON_CreateObject(), cJSON_Delete);
     cJSON_AddStringToObject(root.get(), "state", CatStateName(cat_.state()));
     cJSON_AddStringToObject(root.get(), "caption", display_.PublicCaption().c_str());
-    // The room sensor is added with user story 5.
-    cJSON_AddNullToObject(root.get(), "temperature");
-    cJSON_AddNullToObject(root.get(), "humidity");
+    if (const auto climate = cat_.climate()) {
+        cJSON_AddNumberToObject(root.get(), "temperature", std::round(climate->celsius * 10) / 10);
+        cJSON_AddNumberToObject(root.get(), "humidity", std::round(climate->humidity));
+    } else {
+        cJSON_AddNullToObject(root.get(), "temperature");
+        cJSON_AddNullToObject(root.get(), "humidity");
+    }
     cJSON_AddBoolToObject(root.get(), "timeSynced", !cat_clock::Today().empty());
     return SendJson(req, root);
 }
@@ -188,6 +199,55 @@ esp_err_t CatHttp::PatchProfile(httpd_req_t* req) {
     cat_.ApplyProfile(profile);
     mdns_service_instance_name_set("_luckycat", "_tcp", profile.cat_name.c_str());
     return SendJson(req, ProfileToJson(profile));
+}
+
+esp_err_t CatHttp::GetReminders(httpd_req_t* req) {
+    return SendJson(req, JsonPtr(reminders_.ToJson(), cJSON_Delete));
+}
+
+esp_err_t CatHttp::PostReminder(httpd_req_t* req) {
+    std::string body;
+    if (!ReadBody(req, body)) {
+        return ESP_FAIL;
+    }
+    JsonPtr root(cJSON_Parse(body.c_str()), cJSON_Delete);
+    const cJSON* text = cJSON_GetObjectItemCaseSensitive(root.get(), "text");
+    const cJSON* time = cJSON_GetObjectItemCaseSensitive(root.get(), "time");
+    const cJSON* repeat = cJSON_GetObjectItemCaseSensitive(root.get(), "repeat");
+    if (!cJSON_IsString(text) || !cJSON_IsString(time) || !cJSON_IsString(repeat)) {
+        return SendBadRequest(req);
+    }
+    const std::string kind = repeat->valuestring;
+    if (kind != "once" && kind != "daily") {
+        return SendBadRequest(req);
+    }
+    const auto added = reminders_.Add(text->valuestring, time->valuestring, kind == "daily",
+                                      /*confirm=*/true);
+    if (added) {
+        return SendJson(req, JsonPtr(*added, cJSON_Delete), "201 Created");
+    }
+    const char* message = ReminderErrorText(added.error());
+    switch (added.error()) {
+        case ReminderError::kFull:
+            return SendError(req, "409 Conflict", "full", message);
+        case ReminderError::kNoClock:
+            return SendError(req, "503 Service Unavailable", "no_clock", message);
+        case ReminderError::kStorage:
+            return SendError(req, "500 Internal Server Error", "storage", message);
+        default:
+            return SendError(req, "400 Bad Request", "invalid", message);
+    }
+}
+
+esp_err_t CatHttp::DeleteReminder(httpd_req_t* req) {
+    const char* id = req->uri + sizeof("/reminders/") - 1;
+    char* end = nullptr;
+    const long number = std::strtol(id, &end, 10);
+    if (end == id || *end != '\0' || !reminders_.Remove(number)) {
+        return SendError(req, "404 Not Found", "not_found", "Không có lời nhắc này");
+    }
+    httpd_resp_set_status(req, "204 No Content");
+    return httpd_resp_send(req, nullptr, 0);
 }
 
 esp_err_t CatHttp::PostFactoryReset(httpd_req_t* req) {

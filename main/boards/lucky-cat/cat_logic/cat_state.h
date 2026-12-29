@@ -46,7 +46,8 @@ public:
     // Ends the current conversation with the error face.
     void Fail(int64_t now_ms);
 
-    void StartRinging() { ringing_ = true; }
+    // Safe to call on every tick.
+    void SetRinging(bool ringing) { ringing_ = ringing; }
 
     TapResult OnTap(int64_t now_ms);
 
