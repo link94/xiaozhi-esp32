@@ -80,6 +80,24 @@ void SetVisible(lv_obj_t* obj, bool visible) {
     }
 }
 
+lv_obj_t* CreateCaption(lv_obj_t* parent, int width) {
+    auto* caption = lv_label_create(parent);
+    lv_obj_set_width(caption, width);
+    lv_obj_set_style_text_line_space(caption, kCaptionLineSpace, 0);
+    lv_obj_set_style_max_height(
+        caption,
+        kCaptionLines * (lv_font_get_line_height(&font_cat_20) + kCaptionLineSpace) -
+            kCaptionLineSpace,
+        0);
+    lv_obj_set_style_text_font(caption, &font_cat_20, 0);
+    lv_obj_set_style_text_color(caption, lv_color_white(), 0);
+    lv_obj_set_style_text_align(caption, LV_TEXT_ALIGN_CENTER, 0);
+    lv_label_set_long_mode(caption, LV_LABEL_LONG_DOT);
+    lv_obj_align(caption, LV_ALIGN_BOTTOM_MID, 0, -4);
+    lv_label_set_text(caption, "");
+    return caption;
+}
+
 }  // namespace
 
 void CatDisplay::SetupUI() {
@@ -110,20 +128,9 @@ void CatDisplay::SetupUI() {
         mouth_open_ = CreateBlob(face_);
         lv_obj_align(mouth_open_, LV_ALIGN_CENTER, 0, kMouthY);
 
-        caption_ = lv_label_create(face_);
-        lv_obj_set_width(caption_, width_ - 16);
-        lv_obj_set_style_text_line_space(caption_, kCaptionLineSpace, 0);
-        lv_obj_set_style_max_height(
-            caption_,
-            kCaptionLines * (lv_font_get_line_height(&font_cat_20) + kCaptionLineSpace) -
-                kCaptionLineSpace,
-            0);
-        lv_obj_set_style_text_font(caption_, &font_cat_20, 0);
-        lv_obj_set_style_text_color(caption_, lv_color_white(), 0);
-        lv_obj_set_style_text_align(caption_, LV_TEXT_ALIGN_CENTER, 0);
-        lv_label_set_long_mode(caption_, LV_LABEL_LONG_DOT);
-        lv_obj_align(caption_, LV_ALIGN_BOTTOM_MID, 0, -4);
-        lv_label_set_text(caption_, "");
+        caption_ = CreateCaption(face_, width_ - 16);
+        banner_ = CreateCaption(face_, width_ - 16);
+        SetVisible(banner_, false);
 
         lv_timer_create(
             [](lv_timer_t* timer) {
@@ -208,3 +215,20 @@ void CatDisplay::RemoveChatMessage(const char* role, const char* content) {
 }
 
 void CatDisplay::ClearChatMessages() { SetChatMessage("system", ""); }
+
+void CatDisplay::ShowBanner(const std::string& text) {
+    DisplayLockGuard lock(this);
+    if (banner_ != nullptr) {
+        lv_label_set_text(banner_, text.c_str());
+        SetVisible(banner_, true);
+        SetVisible(caption_, false);
+    }
+}
+
+void CatDisplay::HideBanner() {
+    DisplayLockGuard lock(this);
+    if (banner_ != nullptr) {
+        SetVisible(banner_, false);
+        SetVisible(caption_, true);
+    }
+}

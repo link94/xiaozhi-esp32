@@ -32,11 +32,14 @@ private:
     Vl53l0xSensor distance_;
     Presence presence_;
     CatStateMachine state_machine_;
+    // When to show the fortune after the opening effect; 0 when none is waiting.
+    int64_t reveal_fortune_at_ms_ = 0;
 
     void Run();
     void HandleTouch(CatTouch touch, int64_t now_ms);
     void ReadDistance(int64_t now_ms);
     void ShowState(CatState state, int64_t now_ms);
+    void RevealFortune();
 };
 
 #endif  // CAT_CONTROLLER_H

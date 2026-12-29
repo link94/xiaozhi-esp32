@@ -1,11 +1,16 @@
 #include "cat_controller.h"
 
 #include <esp_log.h>
+#include <esp_random.h>
 #include <esp_timer.h>
 
+#include <string>
 #include <string_view>
 
 #include "application.h"
+#include "cat_clock.h"
+#include "cat_logic/fortune.h"
+#include "settings.h"
 
 #define TAG "CatController"
 
@@ -18,6 +23,7 @@
 
 CAT_SOUND(cat_greeting)
 CAT_SOUND(cat_happy)
+CAT_SOUND(cat_fortune)
 CAT_SOUND(cat_offline)
 CAT_SOUND(cat_error)
 
@@ -25,6 +31,8 @@ namespace {
 
 constexpr int kTickMs = 50;
 constexpr int kGreetingMs = 3600;
+constexpr int kFortuneEffectMs = 1800;
+constexpr int kFortuneMs = kFortuneEffectMs + 10000;
 
 int64_t NowMs() { return esp_timer_get_time() / 1000; }
 
@@ -88,6 +96,10 @@ void CatController::Run() {
             shown = state;
             ShowState(state, now_ms);
         }
+        if (reveal_fortune_at_ms_ != 0 && now_ms >= reveal_fortune_at_ms_) {
+            reveal_fortune_at_ms_ = 0;
+            RevealFortune();
+        }
         outputs_.Update(now_ms);
     }
 }
@@ -120,8 +132,7 @@ void CatController::HandleTouch(CatTouch touch, int64_t now_ms) {
             }
             break;
         case CatTouch::kHold:
-            // The daily fortune (user story 2) starts here.
-            state_machine_.KeepAwake(now_ms);
+            state_machine_.Show(CatState::kFortune, now_ms, kFortuneMs);
             break;
     }
 }
@@ -140,6 +151,8 @@ void CatController::ReadDistance(int64_t now_ms) {
 void CatController::ShowState(CatState state, int64_t now_ms) {
     ESP_LOGI(TAG, "State %d", static_cast<int>(state));
     display_->ShowFace(state);
+    display_->HideBanner();
+    reveal_fortune_at_ms_ = 0;
 
     int wave_ms = 0;
     switch (state) {
@@ -159,8 +172,11 @@ void CatController::ShowState(CatState state, int64_t now_ms) {
             PlaySound(cat_happy());
             break;
         case CatState::kFortune:
-            wave_ms = 3000;
+            wave_ms = kFortuneEffectMs;
             outputs_.LightScroll({255, 80, 150});
+            display_->ShowBanner("Mèo xin quẻ cho bạn nhé...");
+            reveal_fortune_at_ms_ = now_ms + kFortuneEffectMs;
+            PlaySound(cat_fortune());
             break;
         case CatState::kListening:
             outputs_.LightSolid({0, 200, 255});
@@ -185,4 +201,21 @@ void CatController::ShowState(CatState state, int64_t now_ms) {
             break;
     }
     outputs_.Wave(now_ms, wave_ms);
+}
+
+void CatController::RevealFortune() {
+    Settings settings("cat", true);
+    const DailyFortune saved{static_cast<int>(settings.GetInt("fortune_id")),
+                             settings.GetString("fortune_date")};
+    const DailyFortune daily = DrawFortune(saved, cat_clock::Today(), esp_random());
+    if (daily.id != saved.id || daily.date != saved.date) {
+        settings.SetInt("fortune_id", daily.id);
+        settings.SetString("fortune_date", daily.date);
+    }
+
+    const Fortune& fortune = *FindFortune(daily.id);
+    display_->ShowBanner(FortuneCaption(fortune));
+    const uint32_t rgb = fortune.color.rgb;
+    outputs_.LightSolid({static_cast<uint8_t>(rgb >> 16), static_cast<uint8_t>(rgb >> 8),
+                         static_cast<uint8_t>(rgb)});
 }

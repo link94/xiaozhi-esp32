@@ -9,6 +9,7 @@
 #include "application.h"
 #include "backlight.h"
 #include "button.h"
+#include "cat_clock.h"
 #include "cat_controller.h"
 #include "cat_display.h"
 #include "codecs/no_audio_codec.h"
@@ -97,8 +98,10 @@ public:
 
     // Called once the display and the audio service are running.
     void StartNetwork() override {
+        cat_clock::SetTimezone();
         cat_->Start();
         WifiBoard::StartNetwork();
+        cat_clock::StartSync();
     }
 
     // The light ring belongs to the cat, not to the assistant's status LED.

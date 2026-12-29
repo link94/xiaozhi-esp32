@@ -1,6 +1,8 @@
 #ifndef CAT_DISPLAY_H
 #define CAT_DISPLAY_H
 
+#include <string>
+
 #include "cat_logic/cat_state.h"
 #include "display/lcd_display.h"
 
@@ -17,6 +19,9 @@ public:
     void ClearChatMessages() override;
 
     void ShowFace(CatState state);
+    // Covers the caption without losing it: it may hold the Wi-Fi instructions.
+    void ShowBanner(const std::string& text);
+    void HideBanner();
 
 private:
     lv_obj_t* face_ = nullptr;
@@ -26,6 +31,7 @@ private:
     lv_obj_t* mouth_arc_ = nullptr;
     lv_obj_t* mouth_open_ = nullptr;
     lv_obj_t* caption_ = nullptr;
+    lv_obj_t* banner_ = nullptr;
     CatState state_ = CatState::kIdle;
     int tick_ = 0;
 
